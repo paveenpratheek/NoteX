@@ -59,7 +59,7 @@ function session(runtime = runtimeFile) {
   return { ask, tool, close: () => child.stdin.end() };
 }
 
-test('four tools, the format taught in notex_write, and the rules-canvas rule', async () => {
+test('five tools, the format taught in notex_write, and the rules-canvas rule', async () => {
   const m = session();
   try {
     const init = await m.ask('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'claude-code', version: '9' } });
@@ -67,7 +67,7 @@ test('four tools, the format taught in notex_write, and the rules-canvas rule', 
     assert.match(init.result.instructions, /only when the user asks/);
     assert.match(init.result.instructions, /Never write on the rules canvas/);
     const { tools } = (await m.ask('tools/list', {})).result;
-    assert.deepEqual(tools.map((t) => t.name), ['notex_canvases', 'notex_read', 'notex_history', 'notex_write']);
+    assert.deepEqual(tools.map((t) => t.name), ['notex_canvases', 'notex_read', 'notex_file', 'notex_history', 'notex_write']);
     const write = tools.find((t) => t.name === 'notex_write').description;
     for (const tag of ['<Canvas', '<Totem', '<Add canvas', '<Edit id', '<Area', '<Note', '<Text', '<File path', '<Row>', '<Column>', '<Line', '<Link', '<ScrollBox', '<Page>', '&lt;', 'CDATA']) assert.ok(write.includes(tag), tag);
     assert.match(write, /Never write on the rules canvas/);

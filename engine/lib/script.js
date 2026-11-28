@@ -51,7 +51,7 @@ const TAGS = {
   // drop="d-..." names something the user dropped in the Inbox, placed from bronze (t-2fa309e6c8).
   Note: { attrs: { name: true, drop: false }, holds: 'text' },
   Text: { attrs: { size: false, drop: false }, holds: 'text' },
-  File: { attrs: { path: false, drop: false }, holds: 'nothing' },
+  File: { attrs: { path: false, drop: false, ref: false }, holds: 'nothing' },   // ref: as notex_read gives it, never read back (t-1267d9303d)
   // An image the agent drew, as SVG in CDATA; saved as <name>.svg on the canvas (t-1e8cdd344a).
   Image: { attrs: { name: true }, holds: 'text' },
   Line: { attrs: { from: true, to: true }, holds: 'nothing' },
