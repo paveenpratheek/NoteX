@@ -417,7 +417,8 @@ function emit(node, ctx, out) {
       return;
     }
     case 'File': case 'Image': {
-      const id = opts.newId();
+      // On an agent canvas a file's id lasts from render to render (t-4fd88c0507).
+      const id = opts.fileId ? opts.fileId(node.attrs) : opts.newId();
       const f = node.file;
       state.files.push({
         id, name: f.name, isImage: f.isImage, isPdf: f.isPdf, imageDataUrl: null,

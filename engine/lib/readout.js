@@ -14,6 +14,7 @@ import { barNotes } from './wires.js';
 import { escapeText, escapeAttr } from './script.js';
 import { visualBox } from './measure.js';
 import { fingerprint } from './writer.js';
+import { CANVAS_ID } from './fileref.js';
 
 const TAG = { totem: 'Totem', subtotem: 'SubTotem', area: 'Area', note: 'Note', scroll: 'ScrollBox', page: 'Page' };
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -114,7 +115,9 @@ export function readOut(fabric, { at = null, ledger = null } = {}) {
       return;
     }
     const kind = x.f.kind === 'file' ? '' : ` kind="${x.f.kind}"`;
-    lines.push(`${pad(d)}<File path="${escapeAttr(x.f.name || '')}" id="${escapeAttr(x.item.id)}"${kind}${marks(x.item, holder)}/>`);
+    // ref: the file's one name across canvases, for notex_file and citing; id stays for <Edit> (t-1267d9303d).
+    const ref = CANVAS_ID.test(state.canvasId || '') ? ` ref="${escapeAttr(`${state.canvasId}/${x.item.id}`)}"` : '';
+    lines.push(`${pad(d)}<File path="${escapeAttr(x.f.name || '')}" id="${escapeAttr(x.item.id)}"${ref}${kind}${marks(x.item, holder)}/>`);
   };
   // The place a text or file was filed in, for its marks.
   const holderOf = new Map();

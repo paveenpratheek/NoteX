@@ -51,6 +51,7 @@ import { forgetDrop } from './forget.js';
 import { PhoneSync, PhoneError } from './phone.js';
 import { ShellTransport } from './mtp.js';
 import { History, HistoryError } from './history.js';
+import { CANVAS_ID, withFileRefs, resolveRef, RefError } from './fileref.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VERSION = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'package.json'), 'utf8')).version;
@@ -73,6 +74,15 @@ const MAX_ASK = 8 * 1024;
 
 class HttpError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+}
+
+/* A canvas's lasting id from its fabric.json, or null (t-1267d9303d). */
+function canvasIdIn(fdir) {
+  try {
+    const s = readFabric(fdir).state;
+    const d = s.data ? s.data : s;
+    return CANVAS_ID.test(d.canvasId || '') ? d.canvasId : null;
+  } catch (_) { return null; }
 }
 
 function statusOf(e) {
@@ -434,6 +444,21 @@ export async function startServer({
     /* A canvas, or one place on it with ?at=, read out as a totem script
      * with ids and owners, for an agent to read before it writes. */
     if ((p = m('GET', /^\/api\/fabrics\/([^/]+)\/script$/))) {
+      return await scriptOf(p);
+    }
+
+    /* The file a ref names, by its ids only (t-1267d9303d): for notex_file and
+     * for whoever hands a cited file over, such as AutomatU. */
+    if ((p = m('GET', /^\/api\/files\/(cv-[0-9a-f]{12})\/([^/]+)$/))) {
+      let f;
+      try { f = resolveRef(needWorkspace(), `${p[0]}/${decodeURIComponent(p[1])}`); } catch (e) {
+        if (e instanceof RefError) throw new HttpError(e.status, e.code, e.message);
+        throw e;
+      }
+      return json(200, { ref: f.ref, canvas: f.canvas, name: f.name, mime: f.mime, size: f.size, isImage: f.isImage, data: f.data.toString('base64') });
+    }
+
+    async function scriptOf(p) {
       const name = decodeURIComponent(p[0]);
       const fdir = fabricDir(needWorkspace(), name);
       const at = url.searchParams.get('at') || null;
@@ -453,8 +478,15 @@ export async function startServer({
         const want = at ? at.split('>')[0].replace(/\(totem\)/i, '').trim().toLowerCase() : null;
         const all = agent.scripts(name).filter((s) => s.script && (!want || s.name.toLowerCase() === want));
         if (at && !all.length) throw new HttpError(404, 'no-place', `No totem on ${name} matches "${at}".`);
-        const head = `<!-- ${name} is an agent canvas, drawn from one script per totem. To change a totem, send its whole script again. -->`;
-        return json(200, { name, at, agent: true, script: [head, ...all.map((s) => s.script.trim())].join('\n\n') || head, open: false, waiting: 0 });
+        /* Each file with its ref; a canvas drawn before it had an id is drawn
+         * once now, so its refs and its fabric.json agree (t-865315659d). */
+        let canvasId = canvasIdIn(fdir);
+        for (let i = 0; i < 3 && !canvasId && all.length; i++) {
+          // In turn with every other write to the canvas, never beside one.
+          if (await writer.serial(() => agent.render(name)) !== null) canvasId = canvasIdIn(fdir);
+        }
+        const head = `<!-- ${name} is an agent canvas, drawn from one script per totem. To change a totem, send its whole script again.${canvasId ? ' Each <File> has its ref: look at it with notex_file, or cite it as [file:<ref>].' : ''} -->`;
+        return json(200, { name, at, agent: true, canvasId, script: [head, ...all.map((s) => withFileRefs(s.script.trim(), s.id, canvasId))].join('\n\n') || head, open: false, waiting: 0 });
       }
       const script = readOut(readFabric(fdir), { at, ledger: writer.ledger(name) });
       if (script === null) throw new HttpError(404, 'no-place', `No place on ${name} has the address "${at}".`);

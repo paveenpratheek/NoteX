@@ -38,6 +38,7 @@ import { magneticTotems, FIELD, CHAIN } from './rules.js';
 import { FabricError } from './fabric.js';
 import { BronzeError } from './bronze.js';
 import { replaySteps } from './history.js';
+import { CANVAS_ID, newCanvasId, fileIds } from './fileref.js';
 
 export const isAgentCanvas = (dir) => fs.existsSync(path.join(dir, 'agent.json'));
 
@@ -383,7 +384,8 @@ export class AgentCanvases {
     const drops = this.resolveDrops(parsed, canvas);
     // Links into other totems are held back until every totem is drawn (t-495f823875).
     const late = [];
-    const out = layoutTotem(parsed, state, { owner: entry.owner || 'agent', fabricDir, agentCanvas: true, lateWires: late, ...(newId ? { newId } : {}) });
+    const out = layoutTotem(parsed, state, { owner: entry.owner || 'agent', fabricDir, agentCanvas: true, lateWires: late,
+      fileId: fileIds(entry.id), ...(newId ? { newId } : {}) });
     const mine = new Set(out.written);
     const items = Object.entries(KIND).flatMap(([k, kind]) => (state[k] || []).filter((x) => mine.has(x.id)).map((x) => ({ x, kind })));
     // The pin is the corner of the totem's items; an empty totem, until now
@@ -409,6 +411,8 @@ export class AgentCanvases {
    * from notex_write or the placer, or all of an ask's at once
    * (t-b5d4a34951). */
   build(canvas, fabricDir, state, overrides = [], remove = []) {
+    // The canvas's lasting id: CanvasX never saves an agent canvas, so NoteX gives it one (t-865315659d).
+    if (!CANVAS_ID.test(state.canvasId || '')) state.canvasId = newCanvasId();
     const old = CONTENT.flatMap((k) => (state[k] || []).map((x) => x.id));
     for (const k of CONTENT) state[k] = [];
     // A totem the agent deleted, as the user asked (t-44045fd69e), is not drawn again.
@@ -491,6 +495,9 @@ export class AgentCanvases {
     }
     out.written.push(...links.out.written);
     out.wires.push(...links.out.wires);
+    // A file drawn again keeps its id (t-4fd88c0507): it is written, not removed.
+    const again = new Set(out.written);
+    out.removed = old.filter((id) => !again.has(id));
     return { out, entries, totems, placed, spaced, deleted };
   }
 
