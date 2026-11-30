@@ -33,7 +33,9 @@ export class ScriptError extends Error {
   }
 }
 
-export const LIMITS = { bytes: 100_000, depth: 12, items: 300, name: 120, text: 20_000 };
+/* On an agent canvas a totem is one script, so these cap a whole totem:
+ * 600 tags and 200 KB, capped there (t-00c757e41d; 300 and 100 KB before). */
+export const LIMITS = { bytes: 200_000, depth: 12, items: 600, name: 120, text: 20_000 };
 
 /* What each tag takes: its attributes (true = required), and whether it
  * holds text, other tags, or nothing. */

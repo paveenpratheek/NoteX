@@ -96,14 +96,20 @@ test('names, wires, ids and the one-totem rule', () => {
   refuses('<Canvas name="X"><Totem name="T"><Note name="N">\n   \n</Note></Totem></Canvas>', 1, 34, /<Note> is empty/);
 });
 
-test('size, depth and count over the limits are refused', () => {
-  refuses('<Canvas name="X">' + 'x'.repeat(LIMITS.bytes) + '</Canvas>', null, null, /over 100 KB/);
+test('size, depth and count over the limits are refused, and a script at them is taken (t-00c757e41d)', () => {
+  assert.equal(LIMITS.items, 600);
+  assert.equal(LIMITS.bytes, 200_000);
+  refuses('<Canvas name="X">' + 'x'.repeat(LIMITS.bytes) + '</Canvas>', null, null, /over 200 KB/);
   let deep = '<Canvas name="X"><Totem name="T">';
   for (let i = 0; i < LIMITS.depth; i++) deep += `<Area name="A${i}">`;
   refuses(deep, 1, null, /nested more than 12 deep/);
   let many = '<Canvas name="X"><Totem name="T">';
   for (let i = 0; i < LIMITS.items; i++) many += `<Area name="A${i}"/>`;
-  refuses(many + '</Totem></Canvas>', 1, null, /at most 300 tags/);
+  refuses(many + '</Totem></Canvas>', 1, null, /at most 600 tags/);
+  // Canvas and Totem count too: 598 areas make exactly 600 tags, which is taken.
+  let full = '<Canvas name="X"><Totem name="T">';
+  for (let i = 0; i < LIMITS.items - 2; i++) full += `<Area name="A${i}"/>`;
+  assert.equal(parseScript(full + '</Totem></Canvas>').totem.children.length, LIMITS.items - 2);
   refuses('', null, null, /empty/);
 });
 

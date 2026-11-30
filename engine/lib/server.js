@@ -64,7 +64,7 @@ export const CANVASX_ORIGINS = ['http://localhost:9075', 'http://127.0.0.1:9075'
 export const LINK_FILE = path.join('.notex', 'link.json');
 export const DEFAULT_RUNTIME = path.join(HERE, '..', '..', 'plugin', 'runtime.json');
 const MAX_JSON = 64 * 1024;
-const MAX_SCRIPT_JSON = 256 * 1024; // a script may be 100 KB, escaped once more as JSON
+const MAX_SCRIPT_JSON = 512 * 1024; // a script may be 200 KB, escaped once more as JSON (t-00c757e41d)
 // A dropped file comes as its bytes, typed text as JSON (t-70d92dbfb0).
 const MAX_DROP = 100 * 1024 * 1024;
 const MAX_TEXT_JSON = 2 * 1024 * 1024; // 1 MB of text, escaped once more as JSON
