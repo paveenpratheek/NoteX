@@ -672,7 +672,9 @@ export function layoutTotem(parsed, state, opts) {
   const y = all ? all.minY + M.TOTEM_ABOVE : 0;
   place(parsed.totem, x, y);
   const totemId = ctx.opts.newId();
-  state.totems.push({ id: totemId, name, color: '#3b5a76', radius: 0, x: Math.round(x + Math.max(parsed.totem.markW || size.w, 1) / 2), y: y - M.TOTEM_ABOVE, isLocked: false, owner: opts.owner, writtenBy: 'agent' });
+  // Its plan label goes with it, kept by CanvasX through the user's edits (t-dc90da5012).
+  const plan = parsed.totem.attrs.plan ? { plan: parsed.totem.attrs.plan } : {};
+  state.totems.push({ id: totemId, name, color: '#3b5a76', radius: 0, x: Math.round(x + Math.max(parsed.totem.markW || size.w, 1) / 2), y: y - M.TOTEM_ABOVE, isLocked: false, owner: opts.owner, writtenBy: 'agent', ...plan });
   const out = output();
   out.totemId = totemId;
   out.written.push(totemId);

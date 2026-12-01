@@ -46,7 +46,8 @@ const TAGS = {
   // Takes an agent's own item off the canvas, with what is inside it (t-1ca15af044, t-5d426facf3).
   Remove: { attrs: { id: true }, holds: 'nothing' },
   // id: an agent canvas's lasting id for the totem, which a script keeps to replace it (t-8464839f1d).
-  Totem: { attrs: { name: true, id: false }, holds: 'tags' },
+  // plan: the build plan this totem belongs to, so several totems count as one (t-dc90da5012).
+  Totem: { attrs: { name: true, id: false, plan: false }, holds: 'tags' },
   // One level under a totem: a book's chapters, a game's cars (t-64e1acbf09).
   SubTotem: { attrs: { name: true }, holds: 'tags' },
   Area: { attrs: { name: true }, holds: 'tags' },
@@ -259,12 +260,13 @@ function build(tokens) {
     for (const [name, required] of Object.entries(spec.attrs)) {
       if (required && !String(attrs[name] ?? '').trim()) throw new ScriptError(`<${tag}> needs ${name}="...".`, t.line, t.col);
     }
-    for (const k of ['name', 'canvas', 'from', 'to']) {
+    for (const k of ['name', 'canvas', 'from', 'to', 'plan']) {
       if (attrs[k] !== undefined) {
         attrs[k] = attrs[k].replace(/\s+/g, ' ').trim();
         if (attrs[k].length > LIMITS.name) throw new ScriptError(`${k} is longer than ${LIMITS.name} characters.`, t.line, t.col);
       }
     }
+    if (attrs.plan !== undefined && !attrs.plan) throw new ScriptError(`<${tag} plan=""> names no plan - give the plan's name, e.g. plan="AutomatU", or leave plan out.`, t.line, t.col);
     if (++count > LIMITS.items) throw new ScriptError(`a script holds at most ${LIMITS.items} tags - split it into several.`, t.line, t.col);
     const node = { tag, attrs, children: [], parts: [], line: t.line, col: t.col, start: t.start, openEnd: t.end, selfClose: t.selfClose };
     parent.children.push(node);

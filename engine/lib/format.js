@@ -57,5 +57,7 @@ export const FORMAT = [
   'On an agent canvas (notex_canvases marks them) the scripts are the canvas: notex_read gives each totem\'s whole script. To change a totem, send its whole <Canvas><Totem> script again with your change - it replaces the old one. To add to one place, <Add canvas="..." at="Totem (totem) > Area"> goes into that totem\'s script as it is, and nothing else changes; <Edit> and <Remove> are refused there.',
   // A totem's lasting id, so a rename stays the same totem (t-8464839f1d).
   'Keep the id="tm-..." on its <Totem> tag: a script with that id replaces that totem, so changing its name renames it. A new totem has no id; NoteX gives it one.',
+  // Several totems as one build plan, for AutomatU (t-dc90da5012).
+  '<Totem name="..." plan="AutomatU"> says the totem belongs to that build plan: AutomatU counts every totem with one plan name as one plan. Keep a plan label on a totem you send back. Add, change or remove one only when the user asks; it names a plan, never just "build".',
   'Something the user dropped in NoteX\'s Inbox is placed by its drop id: <Note name="..." drop="d-..."/> or <Text drop="d-..."/> for typed text and Markdown, <File drop="d-..."/> for a PDF, Word file or image - only on the agent canvas the user chose for that drop.',
 ].join('\n');

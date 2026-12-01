@@ -86,7 +86,7 @@ Later scripts can change the agent's own work:
 | Tag | Meaning |
 |---|---|
 | `<Canvas>` | the canvas to write on; created if it doesn't exist |
-| `<Totem>` | a named group, the agent's own; one per script. On an agent canvas it carries the totem's lasting `id="tm-..."` |
+| `<Totem>` | a named group, the agent's own; one per script. On an agent canvas it carries the totem's lasting `id="tm-..."`. `plan="AutomatU"` labels it as part of that build plan: AutomatU counts every totem with one plan name as one plan. NoteX keeps the label in the script and in `fabric.json`, CanvasX keeps it through your edits, and `notex_read` shows it |
 | `<SubTotem>` | a named group inside a totem, one level only (a book's chapter, a game's car); laid out side by side under the totem's own content, its places read `Book (totem) > Chapter 1 (sub-totem) > ...` |
 | `<Area>` | a box that holds other items |
 | `<Note>` | a note card, with `- [ ]` checklists; `drop="d-..."` takes its words from the Inbox |

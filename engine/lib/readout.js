@@ -80,6 +80,8 @@ export function readOut(fabric, { at = null, ledger = null } = {}) {
     if (p.kind !== 'page') attrs.push(`name="${escapeAttr(p.name || '')}"`);
     attrs.push(`id="${escapeAttr(p.kind === 'totem' || p.kind === 'subtotem' ? p.totem.id : p.kind === 'page' ? p.id.split(':')[2] : p.id)}"`);
     if (p.kind === 'totem') attrs.push(`owner="${escapeAttr(ownerOf(p))}"`);
+    // The build plan the totem belongs to (t-dc90da5012).
+    if (p.kind === 'totem' && typeof p.totem.plan === 'string' && p.totem.plan.trim()) attrs.push(`plan="${escapeAttr(p.totem.plan.trim())}"`);
     const own = p.area ? marks(p.area, p) : '';
     const open = `${pad(d)}<${tag} ${attrs.join(' ')}${own}`;
     if (p.kind === 'note') {

@@ -11,6 +11,7 @@ import { Writer } from '../engine/lib/writer.js';
 import { Bronze } from '../engine/lib/bronze.js';
 import { AgentCanvases, addInto } from '../engine/lib/agentcanvas.js';
 import { readFabric } from '../engine/lib/fabric.js';
+import { readOut } from '../engine/lib/readout.js';
 import { buildPlaces } from '../engine/lib/places.js';
 import { parseScript, ScriptError } from '../engine/lib/script.js';
 
@@ -398,5 +399,44 @@ test('addInto finds a sub-totem\'s area by its full address, and a closing tag o
   const r = addInto(kept, '<Add canvas="B" at="Book (totem) > Ch 1 (sub-totem) > Notes"><Text>b</Text></Add>');
   assert.equal(r.script, kept.replace('<Text>a</Text></Area>', '<Text>a</Text><Text>b</Text></Area>'));
   assert.throws(() => addInto(kept, '<Add canvas="B" at="Book (totem) > Notes"><Text>b</Text></Add>'), /names no place in Book's script.*Ch 1 \(sub-totem\) > Notes/);
+});
+
+test('a plan label is read from <Totem>, tidied like a name, and refused empty or where it does not go (t-dc90da5012)', () => {
+  assert.equal(parseScript(totem('Plan 2', '<Area name="A"><Text>x</Text></Area>').replace('<Totem name="Plan 2">', '<Totem name="Plan 2" plan="  AutomatU   Build ">')).totem.attrs.plan, 'AutomatU Build');
+  assert.throws(() => parseScript(totem('P', '<Text>x</Text>').replace('<Totem name="P">', '<Totem name="P" plan=" ">')), /names no plan/);
+  assert.throws(() => parseScript(totem('P', '<Text>x</Text>').replace('<Totem name="P">', `<Totem name="P" plan="${'p'.repeat(121)}">`)), /plan is longer than 120/);
+  assert.throws(() => parseScript(totem('P', '<SubTotem name="S" plan="X"><Text>x</Text></SubTotem>')), /<SubTotem> takes no attribute "plan"/);
+});
+
+test('on an agent canvas the plan label stays in the script through an <Add>, and is on the drawn totem', async (t) => {
+  const { writer, agent, data, board } = setup(t);
+  const plan = '<Canvas name="Board"><Totem name="Build Plan 2" plan="AutomatU"><Area name="Slices"><Note name="32. Agent settings">- [ ] one</Note></Area></Totem></Canvas>';
+  assert.equal((await writer.submit({ script: plan, owner: 'claude' })).status, 'written');
+  assert.equal((await writer.submit({ script: '<Add canvas="Board" at="Build Plan 2 (totem) > Slices"><Note name="33. Next">- [ ] two</Note></Add>', owner: 'claude' })).status, 'written');
+  assert.match(agent.read('Board', fileOf(data, 'Build Plan 2')), /<Totem (id="tm-[0-9a-f]{10}" )?name="Build Plan 2" plan="AutomatU">[\s\S]*33\. Next/);
+  assert.match(agent.scripts('Board')[0].script, /<Totem id="tm-[0-9a-f]{10}" name="Build Plan 2" plan="AutomatU">/);
+  const drawn = readFabric(board).state.totems.find((x) => x.name === 'Build Plan 2');
+  assert.equal(drawn.plan, 'AutomatU');
+  // A whole script sent back without it takes the label off: it is the script's.
+  assert.equal((await writer.submit({ script: plan.replace(' plan="AutomatU"', ''), owner: 'claude' })).status, 'written');
+  assert.equal(readFabric(board).state.totems.find((x) => x.name === 'Build Plan 2').plan, undefined);
+});
+
+test('on the user\'s canvas a labelled totem keeps its plan in fabric.json, through a hand edit, and the read-out shows it', async (t) => {
+  const { writer, ws } = setup(t);
+  const e = await writer.submit({ script: '<Canvas name="Notes"><Totem name="RAGX plan" plan="RAGX"><Area name="Next"><Text>x</Text></Area></Totem></Canvas>', owner: 'claude' });
+  assert.equal(e.status, 'written', JSON.stringify(e.result));
+  const file = path.join(ws, 'Notes', 'fabric.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const tm = saved.totems.find((x) => x.name === 'RAGX plan');
+  assert.equal(tm.plan, 'RAGX');
+  // What CanvasX does on a hand edit: the totem changed in place, the state written whole.
+  tm.name = 'RAGX plan (renamed)';
+  tm.x += 40;
+  fs.writeFileSync(file, JSON.stringify(saved, null, 2));
+  const out = readOut(readFabric(path.join(ws, 'Notes')));
+  assert.match(out, /<Totem name="RAGX plan \(renamed\)" id="[^"]+" owner="claude" plan="RAGX">/);
+  // Pasted back as a new totem, the plan is taken; the id and owner a read-out shows are not.
+  assert.ok(parseScript('<Canvas name="Notes"><Totem name="Again" plan="RAGX"><Text>x</Text></Totem></Canvas>'));
 });
 
