@@ -11,5 +11,8 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "notex": "node engine/cli.js"
+  },
+  "dependencies": {
+    "yjs": "13.6.33"
   }
 }

@@ -81,6 +81,7 @@ export class Writer {
     fs.mkdirSync(this.dir, { recursive: true });
     this.file = path.join(this.dir, 'queue.json');
     this.data = { entries: [], watches: [], upkeep: {} };
+    this.onWrote = null; // told (canvas, owner) after each write, for the shared document (t-427282b7c6)
     try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch (_) { /* first start */ }
     this.chain = Promise.resolve();
     this.timer = null;
@@ -306,6 +307,8 @@ export class Writer {
     this.saveLedger(canvas, ledger);
     this.data.upkeep[canvas] = fs.statSync(file).mtimeMs;
 
+    // The shared document records the write as its owner's (t-427282b7c6).
+    if (this.onWrote) { try { this.onWrote(canvas, owner); } catch (e) { this.log(`Recording ${canvas}'s shared document failed: ${e.message}`); } }
     const boxes = (out.boxes || []).map((b) => ({ address: b.address, id: b.id.replace(/^totem:/, '') }));
     return {
       written: out.written,

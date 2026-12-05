@@ -51,6 +51,7 @@ import { forgetDrop } from './forget.js';
 import { PhoneSync, PhoneError } from './phone.js';
 import { ShellTransport } from './mtp.js';
 import { History, HistoryError } from './history.js';
+import { SharedDocs, SharedError } from './shared.js';
 import { CANVAS_ID, withFileRefs, resolveRef, RefError } from './fileref.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -194,6 +195,15 @@ export async function startServer({
   // An agent canvas's scripts over time, where the user keeps them (t-732b681a32).
   const history = new History({ dataDir: dir, config, saveConfig, log, ...(syncOptions.git ? { git: syncOptions.git } : {}) });
   agent.history = history;
+  // A canvas's shared document, where it is switched on (t-1bfef06b2f, t-427282b7c6).
+  const shared = new SharedDocs({ dataDir: dir, config, saveConfig, canvasDir: (name) => fabricDir(needWorkspace(), name), log });
+  writer.onWrote = (canvas, owner) => shared.wrote(canvas, owner);
+  const sharedHttp = async (fn) => {
+    try { return await fn(); } catch (e) {
+      if (e instanceof SharedError) throw new HttpError(e.code === 'no-yjs' ? 501 : 409, e.code, e.message);
+      throw e;
+    }
+  };
   const historyHttp = (fn) => {
     try { return fn(); } catch (e) {
       if (!(e instanceof HistoryError)) throw e;
@@ -592,6 +602,21 @@ export async function startServer({
       // Who edits which boxes until when - never the tokens, which are the holders' own.
       return json(200, { name, locks: agent.activeLocks(name).map((l) => ({ owner: l.owner, ids: [...l.ids], expires: new Date(l.expires).toISOString() })) });
     }
+    /* A canvas's shared document: switched on or off, and what it holds -
+     * who changed it when, never the operations' bytes (t-1bfef06b2f). */
+    if ((p = m('PUT', /^\/api\/fabrics\/([^/]+)\/shared$/))) {
+      const name = decodeURIComponent(p[0]);
+      fabricDir(needWorkspace(), name);
+      const { on } = await readJson(req);
+      if (typeof on !== 'boolean') throw new HttpError(400, 'bad-body', 'Send {"on": true} or {"on": false}.');
+      return json(200, { name, shared: await sharedHttp(() => shared.set(name, on)) });
+    }
+    if ((p = m('GET', /^\/api\/fabrics\/([^/]+)\/shared$/))) {
+      const name = decodeURIComponent(p[0]);
+      fabricDir(needWorkspace(), name);
+      const report = shared.report(name);
+      return json(200, { name, shared: report, ops: report.ops ? shared.log10(name) : [] });
+    }
     /* An agent canvas drawn again from its scripts, e.g. after a script file was mended by hand. */
     if ((p = m('POST', /^\/api\/fabrics\/([^/]+)\/render$/))) {
       const name = decodeURIComponent(p[0]);
@@ -763,6 +788,10 @@ export async function startServer({
   sync.start();
   rules.start();
   writer.start();
+  // CanvasX's saves to a canvas with a shared document, recorded every few seconds (t-427282b7c6).
+  shared.init().catch((e) => log(e.message));
+  const sharedTimer = setInterval(() => shared.poll(), syncOptions.pollMs || 5000);
+  sharedTimer.unref?.();
   placer.start();
   dropSync.start().catch((e) => log(`Sending drops failed: ${e.message}`));
 
@@ -779,6 +808,8 @@ export async function startServer({
       await dropSync.stop();
       if (phone.running) await phone.running.catch(() => {});
       await writer.stop();
+      clearInterval(sharedTimer);
+      shared.close();
       await new Promise((r) => server.close(r));
       server.closeAllConnections?.();
       removeRuntime();
