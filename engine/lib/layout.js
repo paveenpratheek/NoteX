@@ -35,6 +35,17 @@ export const FREE = FIELD + CHAIN;
  * nearness gives every box to its own sub-totem (t-5f45cfc21a). */
 export const SUB_GAP = FIELD + 150;
 
+/* A box's id: on an agent canvas the lasting bx- id its script carries
+ * (t-992fe0054e), else a fresh one. On the user's own canvases a box's id
+ * is CanvasX's, so a bx- id there is refused (t-8afe7c3017). */
+function boxIdOf(node, opts) {
+  const id = node.attrs && node.attrs.id;
+  if (!id) return opts.newId();
+  if (!opts.agentCanvas) throw new Refusal(`<${node.tag} id> is only for agent canvases, where it keeps a box's lasting id - leave id out here.`, node);
+  if (opts.claimId && !opts.claimId(id)) throw new Refusal(`id ${id} is on a box of another totem on this canvas - a box keeps its own id; leave id out on a new one.`, node);
+  return id;
+}
+
 export class Refusal extends Error {
   constructor(message, node = null) {
     super(node ? `Line ${node.line}, column ${node.col}: ${message}` : message);
@@ -379,7 +390,7 @@ function emit(node, ctx, out) {
   const { x, y } = node.at || {};
   switch (node.tag) {
     case 'Area': case 'Note': case 'ScrollBox': {
-      const id = opts.newId();
+      const id = boxIdOf(node, opts);
       let item;
       if (node.tag === 'ScrollBox') {
         node.pageIds = node.children.map(() => opts.newId());
@@ -405,7 +416,7 @@ function emit(node, ctx, out) {
       return;
     }
     case 'Text': {
-      const id = opts.newId();
+      const id = boxIdOf(node, opts);
       const light = String(state.fabricColor || '').toLowerCase() === '#ffffff';
       state.drawings.push({
         id, type: 'text', text: textHtml(node.text), color: light ? '#111111' : '#f8f9fa', fontFamily: 'Inter, sans-serif', fontSize: node.attrs.size || M.FONT,
@@ -447,7 +458,7 @@ function emit(node, ctx, out) {
     }
     case 'SubTotem': {
       // A totem of its own on the canvas, named to its totem by parentTotemId (t-64e1acbf09).
-      const id = opts.newId();
+      const id = boxIdOf(node, opts);
       const parent = state.totems.find((t) => t.id === ctx.totemId);
       state.totems.push({ id, name: node.attrs.name, parentTotemId: ctx.totemId, color: (parent && parent.color) || '#3b5a76', radius: 0, x: Math.round(x + Math.max(node.markW || node.size.w, 1) / 2), y, isLocked: false, owner: opts.owner, writtenBy: 'agent' });
       node.id = id;
@@ -671,7 +682,8 @@ export function layoutTotem(parsed, state, opts) {
   const x = all ? all.maxX + FREE : 0;
   const y = all ? all.minY + M.TOTEM_ABOVE : 0;
   place(parsed.totem, x, y);
-  const totemId = ctx.opts.newId();
+  // On an agent canvas the totem's marker keeps its lasting tm- id (t-992fe0054e).
+  const totemId = (ctx.opts.agentCanvas && ctx.opts.totemId) || ctx.opts.newId();
   // Its plan label goes with it, kept by CanvasX through the user's edits (t-dc90da5012).
   const plan = parsed.totem.attrs.plan ? { plan: parsed.totem.attrs.plan } : {};
   state.totems.push({ id: totemId, name, color: '#3b5a76', radius: 0, x: Math.round(x + Math.max(parsed.totem.markW || size.w, 1) / 2), y: y - M.TOTEM_ABOVE, isLocked: false, owner: opts.owner, writtenBy: 'agent', ...plan });

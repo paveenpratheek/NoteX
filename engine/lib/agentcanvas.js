@@ -22,7 +22,9 @@
  * each totem moved to its pinned place and pushed right only when it would
  * come within 800 px of one drawn before it (t-0b88e8ea91). A script that no
  * longer draws is drawn from its good version, or left out (t-b3ec8c9410).
- * Items get new ids on every render (t-d823364b84).
+ * Items got new ids on every render (t-d823364b84); now every box, note,
+ * scroll box, text and sub-totem keeps a lasting bx- id, written into its
+ * totem's script when NoteX saves it and used on the canvas (t-992fe0054e).
  *
  * A script names what the user dropped with drop="d-...", and takes it from
  * bronze - only on the canvas the user chose for it (t-2fa309e6c8).
@@ -30,7 +32,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { parseScript, ScriptError, LIMITS, unlabel } from './script.js';
+import { parseScript, ScriptError, LIMITS, unlabel, BOX_ID, BOX_ID_TAGS } from './script.js';
 import { layoutTotem, Refusal, move, newIds, emitLateWires } from './layout.js';
 import { visualBox } from './measure.js';
 import { bboxDistance } from './geometry.js';
@@ -108,6 +110,60 @@ export function addInto(script, addSrc) {
     throw e;
   }
   return { script: merged, parsed, totem: kept.totem.attrs.name };
+}
+
+/* Each box's address in a totem script, as NoteX writes places, for
+ * keeping a box's id when a script comes back without it; a text, which
+ * has no name, by its place among its box's texts. */
+function boxAddresses(totem) {
+  const out = [];
+  const visit = (node, labels) => {
+    let page = 0, text = 0;
+    for (const c of node.children || []) {
+      if (c.tag === 'Page') { visit(c, [...labels, `Page ${++page}`]); continue; }
+      if (c.tag === 'Row' || c.tag === 'Column') { visit(c, labels); continue; }
+      if (!BOX_ID_TAGS.has(c.tag)) continue;
+      const label = c.tag === 'Text' ? `#text ${++text}`
+        : `${c.attrs.name}${{ SubTotem: ' (sub-totem)', Note: ' (note)', ScrollBox: ' (scroll box)' }[c.tag] || ''}`;
+      const here = [...labels, label];
+      out.push({ node: c, key: here.map(norm).join(' > ') });
+      visit(c, here);
+    }
+  };
+  visit(totem, []);
+  return out;
+}
+const newBoxId = () => `bx-${crypto.randomBytes(5).toString('hex')}`;
+
+/* A totem script about to be kept, with a lasting id on every box
+ * (t-992fe0054e): one it already carries stays; one sent without its id
+ * takes the id the box at the same address had in the totem's previous
+ * script; any other gets a new one. Ids go in as id="..." after the tag's
+ * name, and nothing else in the script changes. */
+export function withBoxIds(text, previous = null) {
+  const parsed = parseScript(text);
+  if (parsed.kind !== 'totem') return text;
+  const boxes = boxAddresses(parsed.totem);
+  const used = new Set(boxes.map((b) => b.node.attrs.id).filter(Boolean));
+  const had = new Map();
+  if (previous) {
+    try {
+      const was = parseScript(previous);
+      if (was.kind === 'totem') for (const b of boxAddresses(was.totem)) if (b.node.attrs.id && BOX_ID.test(b.node.attrs.id)) had.set(b.key, b.node.attrs.id);
+    } catch (_) { /* a previous script that no longer parses gives no ids */ }
+  }
+  const inserts = [];
+  for (const b of boxes) {
+    if (b.node.attrs.id) continue;
+    let id = had.get(b.key);
+    if (!id || used.has(id)) { do id = newBoxId(); while (used.has(id)); }
+    used.add(id);
+    b.node.attrs.id = id;
+    inserts.push({ at: b.node.start + 1 + b.node.tag.length, id });
+  }
+  let out = text;
+  for (const { at, id } of inserts.sort((a, b) => b.at - a.at)) out = `${out.slice(0, at)} id="${id}"${out.slice(at)}`;
+  return out;
 }
 
 /* Where a script puts each drop it names, as NoteX addresses places: a
@@ -376,7 +432,7 @@ export class AgentCanvases {
 
   /* One totem drawn onto the state: laid out where NoteX puts a new totem,
    * then moved to its pin, clear of the totems drawn before it. */
-  drawOne(canvas, fabricDir, state, text, entry, drawn, newId = undefined) {
+  drawOne(canvas, fabricDir, state, text, entry, drawn, newId = undefined, claimId = undefined) {
     const parsed = parseScript(text);
     if (parsed.kind !== 'totem') throw new Refusal(`${canvas} is an agent canvas, drawn from whole totem scripts.`);
     if (norm(parsed.canvas) !== norm(canvas)) throw new Refusal(`the script is for ${parsed.canvas}, not ${canvas}.`, parsed.totem);
@@ -385,7 +441,7 @@ export class AgentCanvases {
     // Links into other totems are held back until every totem is drawn (t-495f823875).
     const late = [];
     const out = layoutTotem(parsed, state, { owner: entry.owner || 'agent', fabricDir, agentCanvas: true, lateWires: late,
-      fileId: fileIds(entry.id), ...(newId ? { newId } : {}) });
+      fileId: fileIds(entry.id), totemId: entry.id, ...(newId ? { newId } : {}), ...(claimId ? { claimId } : {}) });
     const mine = new Set(out.written);
     const items = Object.entries(KIND).flatMap(([k, kind]) => (state[k] || []).filter((x) => mine.has(x.id)).map((x) => ({ x, kind })));
     // The pin is the corner of the totem's items; an empty totem, until now
@@ -446,23 +502,30 @@ export class AgentCanvases {
     const out = { written: [], touched: new Set(), removed: old, boxes: [], texts: [], copies: [], wires: [], totemId: null, check: null };
     const totems = [], drawn = [], placed = [], pushed = [];
     const newId = newIds(); // one source of ids for every totem and the links drawn after them
+    // A box id names one box on the whole canvas (t-992fe0054e).
+    const claimed = new Set();
+    const claimId = (id) => (claimed.has(id) ? false : (claimed.add(id), true));
     for (const e of entries) {
       const override = fresh.get(e);
       const isNew = Boolean(override);
       if (isNew) e.owner = override.owner;
-      const tries = isNew ? [['new', withId(override.script, e.id)]] : [['current', this.read(canvas, e.file)], ['good', this.read(canvas, e.file, 'good')]];
+      // A script kept from now on carries its boxes' lasting ids (t-992fe0054e).
+      const tries = isNew ? [['new', withBoxIds(withId(override.script, e.id), this.read(canvas, e.file))]] : [['current', this.read(canvas, e.file)], ['good', this.read(canvas, e.file, 'good')]];
       const errors = [];
       let done = null;
       for (const [which, text] of tries) {
         if (text == null) { errors.push(`${which}: no script`); continue; }
         const before = JSON.stringify(Object.fromEntries(CONTENT.map((k) => [k, state[k]])));
+        const claimedBefore = [...claimed];
         try {
-          done = { which, text, ...this.drawOne(canvas, fabricDir, state, text, e, drawn, newId) };
+          done = { which, text, ...this.drawOne(canvas, fabricDir, state, text, e, drawn, newId, claimId) };
           break;
         } catch (err) {
           if (!(err instanceof ScriptError || err instanceof Refusal)) throw err;
-          // A totem that failed leaves nothing half-drawn.
+          // A totem that failed leaves nothing half-drawn, and none of its box ids taken.
           Object.assign(state, JSON.parse(before));
+          claimed.clear();
+          for (const id of claimedBefore) claimed.add(id);
           if (isNew) throw err;
           errors.push(`${which}: ${err.message}`);
         }

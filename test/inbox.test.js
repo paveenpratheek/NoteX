@@ -110,7 +110,8 @@ test('an agent canvas is written by whole totem scripts, read back as its script
   const read = (await call('GET', '/api/fabrics/Harness/script')).body;
   assert.equal(read.agent, true);
   assert.match(read.script, /^<!-- Harness is an agent canvas/);
-  assert.ok(read.script.includes(`<Note name="Figures" drop="${words.id}"/>`), 'the script as sent, not a read-out with ids');
+  // The script as sent, with its boxes' lasting ids (t-992fe0054e) - not a read-out's.
+  assert.ok(read.script.replace(/ id="bx-[0-9a-f]{10}"/g, '').includes(`<Note name="Figures" drop="${words.id}"/>`), 'the script as sent, not a read-out with ids');
   assert.equal((await call('GET', '/api/fabrics/Harness/script?at=' + encodeURIComponent('Nothing (totem)'))).status, 404);
   const list = (await call('GET', '/api/fabrics')).body.fabrics;
   assert.deepEqual(list.map((f) => [f.name, f.agent]).sort(), [['Harness', true], ['Notes', false]]);

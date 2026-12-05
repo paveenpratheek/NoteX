@@ -49,11 +49,12 @@ const TAGS = {
   // plan: the build plan this totem belongs to, so several totems count as one (t-dc90da5012).
   Totem: { attrs: { name: true, id: false, plan: false }, holds: 'tags' },
   // One level under a totem: a book's chapters, a game's cars (t-64e1acbf09).
-  SubTotem: { attrs: { name: true }, holds: 'tags' },
-  Area: { attrs: { name: true }, holds: 'tags' },
+  // id on SubTotem, Area, Note, Text and ScrollBox: an agent canvas's lasting box id, bx-... (t-992fe0054e).
+  SubTotem: { attrs: { name: true, id: false }, holds: 'tags' },
+  Area: { attrs: { name: true, id: false }, holds: 'tags' },
   // drop="d-..." names something the user dropped in the Inbox, placed from bronze (t-2fa309e6c8).
-  Note: { attrs: { name: true, drop: false }, holds: 'text' },
-  Text: { attrs: { size: false, drop: false }, holds: 'text' },
+  Note: { attrs: { name: true, drop: false, id: false }, holds: 'text' },
+  Text: { attrs: { size: false, drop: false, id: false }, holds: 'text' },
   File: { attrs: { path: false, drop: false, ref: false }, holds: 'nothing' },   // ref: as notex_read gives it, never read back (t-1267d9303d)
   // An image the agent drew, as SVG in CDATA; saved as <name>.svg on the canvas (t-1e8cdd344a).
   Image: { attrs: { name: true }, holds: 'text' },
@@ -63,10 +64,14 @@ const TAGS = {
   ProgressBarLink: { attrs: {}, holds: 'text' },
   Row: { attrs: {}, holds: 'tags' },
   Column: { attrs: {}, holds: 'tags' },
-  ScrollBox: { attrs: { name: true }, holds: 'tags' },
+  ScrollBox: { attrs: { name: true, id: false }, holds: 'tags' },
   Page: { attrs: {}, holds: 'tags' },
 };
 const BY_LOWER = new Map(Object.keys(TAGS).map((t) => [t.toLowerCase(), t]));
+
+/* An agent canvas's lasting box id, and the tags that carry one (t-992fe0054e). */
+export const BOX_ID = /^bx-[0-9a-f]{10}$/;
+export const BOX_ID_TAGS = new Set(['SubTotem', 'Area', 'Note', 'Text', 'ScrollBox']);
 
 const CONTENT = ['Area', 'Note', 'Text', 'File', 'Image', 'Row', 'Column', 'ScrollBox'];
 
@@ -246,7 +251,9 @@ function build(tokens) {
       const name = a.name.toLowerCase();
       // An agent canvas's totem id (tm-...) is NoteX's own and goes back in, so a rename stays the same totem (t-8464839f1d).
       const totemId = name === 'id' && tag === 'Totem' && /^tm-[0-9a-f]{10}$/.test(a.value);
-      if ((name === 'id' && tag !== 'Edit' && tag !== 'Remove' && !totemId) || name === 'owner') {
+      // A box's lasting id on an agent canvas (bx-...) goes back in the same way (t-992fe0054e).
+      const boxId = name === 'id' && BOX_ID_TAGS.has(tag) && BOX_ID.test(a.value);
+      if ((name === 'id' && tag !== 'Edit' && tag !== 'Remove' && !totemId && !boxId) || name === 'owner') {
         // A read-out's ids and owners are never written back (t-bb0a5fdf1f).
         throw new ScriptError(`<${tag}> takes no ${name} - ids and owners come from NoteX. To change something already written, use <Edit id="..."> inside <Canvas>.`, t.line, t.col);
       }
@@ -429,6 +436,18 @@ export function parseScript(src) {
       second?.line ?? null, second?.col ?? null);
   }
   const top = root.children[0];
+  // One box id names one box (t-992fe0054e).
+  const ids = new Map();
+  const seen = (node) => {
+    for (const c of node.children || []) {
+      if (BOX_ID_TAGS.has(c.tag) && c.attrs.id) {
+        if (ids.has(c.attrs.id)) throw new ScriptError(`id ${c.attrs.id} is on two boxes (also line ${ids.get(c.attrs.id).line}) - a box keeps its own id; leave id out on a new one.`, c.line, c.col);
+        ids.set(c.attrs.id, c);
+      }
+      seen(c);
+    }
+  };
+  seen(top);
   if (top.tag === 'Canvas') {
     const totems = top.children.filter((c) => c.tag === 'Totem');
     const edits = top.children.filter((c) => c.tag === 'Edit' || c.tag === 'Remove');

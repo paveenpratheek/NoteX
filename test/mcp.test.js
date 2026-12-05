@@ -148,11 +148,11 @@ test('an agent sees a canvas keeps its history, lists it, and reads an earlier v
     // The first version, read at its own time: Two is not in it yet.
     const at = /^- (\S+) by/.exec(lines[lines.length - 1])[1];
     const then = text(await m.tool('notex_read', { canvas: 'Plan', when: at }));
-    assert.match(then, /<Note name="One">/);
-    assert.doesNotMatch(then, /<Note name="Two">/);
+    assert.match(then, /<Note (id="bx-[0-9a-f]{10}" )?name="One">/);
+    assert.doesNotMatch(then, /name="Two"/);
     assert.match(then, /An earlier version, from Plan's history \(commit [0-9a-f]{7}\)\. To bring it back, send the totem's script with notex_write/);
     const now = text(await m.tool('notex_read', { canvas: 'Plan' }));
-    assert.match(now, /<Note name="Two">/);
+    assert.match(now, /<Note (id="bx-[0-9a-f]{10}" )?name="Two">/);
     assert.match(text(await m.tool('notex_read', { canvas: 'Plan', when: 'yesterday-ish' })), /is not a time/);
   } finally { m.close(); }
 });

@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Writer } from '../engine/lib/writer.js';
 import { Bronze } from '../engine/lib/bronze.js';
-import { AgentCanvases, addInto } from '../engine/lib/agentcanvas.js';
+import { AgentCanvases, addInto, withBoxIds } from '../engine/lib/agentcanvas.js';
 import { readFabric } from '../engine/lib/fabric.js';
 import { readOut } from '../engine/lib/readout.js';
 import { buildPlaces } from '../engine/lib/places.js';
@@ -372,7 +372,10 @@ test('an <Add> on an agent canvas goes into the totem\'s kept script, every othe
   assert.equal(add.status, 'written', JSON.stringify(add.result));
   const now = agent.read('Board', file);
   const cut = kept.indexOf('    </Area>');
-  assert.equal(now, `${kept.slice(0, cut)}      <Note name="Box 3">- [ ] ship it</Note>\n      <Link from="Box 2" to="Box 3"/>\n      <Link from="Box 3" to="Box 1"/>\n${kept.slice(cut)}`);
+  // Only the new note gains an id (t-992fe0054e); every other character is as it was.
+  const box3 = /<Note id="(bx-[0-9a-f]{10})" name="Box 3">/.exec(now);
+  assert.ok(box3, now);
+  assert.equal(now, `${kept.slice(0, cut)}      <Note id="${box3[1]}" name="Box 3">- [ ] ship it</Note>\n      <Link from="Box 2" to="Box 3"/>\n      <Link from="Box 3" to="Box 1"/>\n${kept.slice(cut)}`);
   assert.ok(places().includes('Plan (totem) > Build > Box 3 (note)'));
   assert.ok(places().includes('Plan (totem) > Build > Box 1 (note)'));
   // The script it replaced is among the versions, as for a whole script.
@@ -384,7 +387,7 @@ test('an <Add> on an agent canvas goes into the totem\'s kept script, every othe
   assert.equal((await writer.submit({ script: '<Add canvas="Board" at="Plan"><Area name="Notes"><Text>loose</Text></Area></Add>', owner: 'claude' })).status, 'written');
   assert.ok(places().includes('Plan (totem) > Later > Idea (note)'));
   assert.ok(places().includes('Plan (totem) > Notes'));
-  assert.match(agent.read('Board', file), /<Area name="Later">\n<Note name="Idea">one<\/Note>\n<\/Area>/);
+  assert.match(agent.read('Board', file), /<Area id="bx-[0-9a-f]{10}" name="Later">\n<Note id="bx-[0-9a-f]{10}" name="Idea">one<\/Note>\n<\/Area>/);
 
   // What would not draw as a whole totem is refused, and changes nothing.
   const before = agent.read('Board', file);
@@ -438,5 +441,77 @@ test('on the user\'s canvas a labelled totem keeps its plan in fabric.json, thro
   assert.match(out, /<Totem name="RAGX plan \(renamed\)" id="[^"]+" owner="claude" plan="RAGX">/);
   // Pasted back as a new totem, the plan is taken; the id and owner a read-out shows are not.
   assert.ok(parseScript('<Canvas name="Notes"><Totem name="Again" plan="RAGX"><Text>x</Text></Totem></Canvas>'));
+});
+
+/* Lasting box ids on agent canvases (t-992fe0054e, t-8afe7c3017). */
+const BX = /^bx-[0-9a-f]{10}$/;
+const idsIn = (text) => [...text.matchAll(/<(\w+) id="(bx-[0-9a-f]{10})" name="([^"]*)"/g)].map((m) => ({ tag: m[1], id: m[2], name: m[3] }));
+
+test('a bx- id is read on a box, note, text, scroll box and sub-totem, and refused anywhere else, malformed, or twice', () => {
+  const p = parseScript(totem('T', '<SubTotem id="bx-0000000001" name="S"><Area id="bx-0000000002" name="A"><Note id="bx-0000000003" name="N">x</Note><Text id="bx-0000000004">t</Text></Area></SubTotem>'));
+  assert.equal(p.totem.children[0].attrs.id, 'bx-0000000001');
+  assert.throws(() => parseScript(totem('T', '<Image id="bx-0000000005" name="I"><![CDATA[<svg viewBox="0 0 1 1"></svg>]]></Image>')), /takes no id/);
+  assert.throws(() => parseScript(totem('T', '<Area id="17964640937293691c97" name="A"><Text>x</Text></Area>')), /takes no id/);
+  assert.throws(() => parseScript(totem('T', '<Area id="bx-0000000002" name="A"><Text>x</Text></Area><Area id="bx-0000000002" name="B"><Text>y</Text></Area>')), /id bx-0000000002 is on two boxes/);
+});
+
+test('a saved totem carries an id on every box, the canvas uses it, and it lasts through other writes', async (t) => {
+  const { writer, agent, data, board } = setup(t);
+  const plan = totem('Plan', '<SubTotem name="Phase 1"><Area name="Build"><Note name="Box 1">- [ ] one</Note><Text>why</Text></Area></SubTotem>');
+  assert.equal((await writer.submit({ script: plan, owner: 'claude' })).status, 'written');
+  const kept = agent.read('Board', fileOf(data, 'Plan'));
+  const ids = idsIn(kept);
+  assert.deepEqual(ids.map((x) => x.name), ['Phase 1', 'Build', 'Box 1']);
+  assert.ok(ids.every((x) => BX.test(x.id)));
+  assert.match(kept, /<Text id="bx-[0-9a-f]{10}">why<\/Text>/);
+  const onCanvas = () => {
+    const st = readFabric(board).state;
+    return new Set([...st.areas, ...st.drawings, ...st.totems].map((x) => x.id));
+  };
+  for (const { id } of ids) assert.ok(onCanvas().has(id), id);
+  // Another totem written: the canvas is drawn again, and these boxes keep their ids; none counts as removed.
+  const other = await writer.submit({ script: totem('Other', '<Area name="X"><Text>x</Text></Area>'), owner: 'claude' });
+  assert.equal(other.status, 'written');
+  for (const { id } of ids) assert.ok(onCanvas().has(id), id);
+  assert.equal(other.result.removed, 0);
+});
+
+test('a whole script sent back without ids keeps each box\'s id by its address; a renamed box keeps the id it carries; a new box gets one', async (t) => {
+  const { writer, agent, data } = setup(t);
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note></Area><Area name="Later"><Text>x</Text></Area>'), owner: 'claude' });
+  const first = Object.fromEntries(idsIn(agent.read('Board', fileOf(data, 'Plan'))).map((x) => [x.name, x.id]));
+  // Sent back with no ids at all, one box changed and one added.
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [x] one</Note><Note name="Box 2">- [ ] two</Note></Area><Area name="Later"><Text>x</Text></Area>'), owner: 'other-agent' });
+  const second = Object.fromEntries(idsIn(agent.read('Board', fileOf(data, 'Plan'))).map((x) => [x.name, x.id]));
+  assert.equal(second.Build, first.Build);
+  assert.equal(second['Box 1'], first['Box 1']);
+  assert.equal(second.Later, first.Later);
+  assert.ok(BX.test(second['Box 2']) && !Object.values(first).includes(second['Box 2']));
+  // Renamed, carrying its id: the same box.
+  const script = agent.scripts('Board')[0].script.replace(/name="Later"/, 'name="Someday"');
+  assert.equal((await writer.submit({ script, owner: 'claude' })).status, 'written');
+  const third = Object.fromEntries(idsIn(agent.read('Board', fileOf(data, 'Plan'))).map((x) => [x.name, x.id]));
+  assert.equal(third.Someday, first.Later);
+});
+
+test('one box id names one box on the canvas, and a bx- id on the user\'s own canvas is refused', async (t) => {
+  const { writer, agent, data } = setup(t);
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Text>x</Text></Area>'), owner: 'claude' });
+  const id = idsIn(agent.read('Board', fileOf(data, 'Plan')))[0].id;
+  const clash = await writer.submit({ script: totem('Copy', `<Area id="${id}" name="Build"><Text>x</Text></Area>`), owner: 'claude' });
+  assert.equal(clash.status, 'refused');
+  assert.match(clash.result.message, new RegExp(`id ${id} is on a box of another totem`));
+  const mine = await writer.submit({ script: totem('Mine', '<Area id="bx-00000000aa" name="Build"><Text>x</Text></Area>', 'Notes'), owner: 'claude' });
+  assert.equal(mine.status, 'refused');
+  assert.match(mine.result.message, /<Area id> is only for agent canvases/);
+});
+
+test('withBoxIds leaves a script with every id as it was, and changes nothing but the ids it adds', () => {
+  const full = '<Canvas name="B"><Totem name="T"><Area id="bx-0000000001" name="A"><Text id="bx-0000000002">x</Text></Area></Totem></Canvas>';
+  assert.equal(withBoxIds(full), full);
+  const bare = '<Canvas name="B">\n  <Totem name="T">\n    <Area name="A"><Text>x</Text></Area>\n  </Totem>\n</Canvas>';
+  const out = withBoxIds(bare);
+  assert.equal(out.replace(/ id="bx-[0-9a-f]{10}"/g, ''), bare);
+  assert.equal((out.match(/ id="bx-/g) || []).length, 2);
 });
 
