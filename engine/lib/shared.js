@@ -28,6 +28,8 @@ export const COLLECTIONS = ['areas', 'drawings', 'files', 'links', 'totems', 'ta
 // The words in an item that merge character by character.
 const WORDS = { areas: ['textContent'], drawings: ['text'] };
 const SNAPSHOT_EVERY = 200;
+// A CanvasX with the hook counts as having the canvas open while it called within this (t-bc12a4727c).
+export const LIVE_MS = 15_000;
 
 export class SharedError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -158,7 +160,98 @@ export class SharedDocs {
     Object.assign(this, { dataDir, config, saveConfig, canvasDir, log, now });
     this.docs = new Map();
     this.seen = new Map(); // canvas -> hash of the fabric.json last recorded
+    this.fileBase = new Map(); // canvas -> the version fabric.json was last written or recorded at (t-48a09ffebe)
+    this.touched = new Map(); // canvas -> when a CanvasX with the hook last called
+    this.mayWrite = () => true; // whether NoteX may write the canvas's file now, given by the server
     this.database = null;
+  }
+
+  /* The document's version: the number of its last operation, 0 for none. */
+  version(canvas) {
+    const r = this.db().prepare('select max(id) v from ops where canvas = ?').get(canvas);
+    return Number((r && r.v) || 0);
+  }
+
+  /* The document as it stood at a version, rebuilt from SQLite. */
+  docAt(canvas, upto) {
+    const db = this.db();
+    const doc = new Y.Doc();
+    const snap = db.prepare('select snapshot, upto from docs where canvas = ?').get(canvas);
+    const from = snap && snap.upto <= upto ? snap.upto : 0;
+    if (from) Y.applyUpdate(doc, new Uint8Array(snap.snapshot), 'load');
+    for (const row of db.prepare('select op from ops where canvas = ? and id > ? and id <= ? order by id').all(canvas, from, upto)) Y.applyUpdate(doc, new Uint8Array(row.op), 'load');
+    return doc;
+  }
+
+  /* A change made on a version merged in (t-48a09ffebe): the document is
+   * rebuilt at that version, the change made there, and only its own
+   * operations go into the document - so what reached the document since
+   * stays. At the version now, it is simply recorded. */
+  merge(canvas, state, base, who) {
+    const doc = this.doc(canvas);
+    const now = this.version(canvas);
+    if (base == null || Number(base) >= now) return applyState(Y, doc, state, who);
+    const then = this.docAt(canvas, Number(base));
+    const before = Y.encodeStateVector(then);
+    const n = applyState(Y, then, state, who);
+    if (n) Y.applyUpdate(doc, Y.encodeStateAsUpdate(then, before), who);
+    then.destroy();
+    return n;
+  }
+
+  /* fabric.json written from the document, as every program reads it. */
+  writeFile(canvas) {
+    if (!this.canvasDir) return false;
+    const file = path.join(this.canvasDir(canvas), 'fabric.json');
+    const text = JSON.stringify(stateFromDoc(this.doc(canvas)));
+    let was = null;
+    try { was = fs.readFileSync(file, 'utf8'); } catch (_) { /* none yet */ }
+    if (was !== text) {
+      const tmp = `${file}.notex-tmp`;
+      fs.writeFileSync(tmp, text);
+      fs.renameSync(tmp, file);
+    }
+    this.seen.set(canvas, hash(text));
+    this.fileBase.set(canvas, this.version(canvas));
+    return was !== text;
+  }
+
+  /* A CanvasX with the hook called about this canvas. */
+  touch(canvas) { this.touched.set(canvas, this.now()); }
+  live(canvas) { return this.on(canvas) && this.now() - (this.touched.get(canvas) || 0) < LIVE_MS; }
+
+  /* What a hooked CanvasX asks when it opens a canvas, and every few
+   * seconds after: whether the canvas has a shared document, and its
+   * version - the file brought up to date with the document first. A
+   * canvas without one gets one now when the user switched conversion on,
+   * its fabric.json backed up first (t-d1b0bd809d). */
+  async status(canvas) {
+    if (!this.on(canvas) && this.config.sharedConvert && this.canvasDir) {
+      const file = path.join(this.canvasDir(canvas), 'fabric.json');
+      if (fs.existsSync(file)) {
+        const dir = path.join(this.dataDir, 'scripts', 'backups', canvas);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.copyFileSync(file, path.join(dir, `${new Date(this.now()).toISOString().replace(/[:.]/g, '-')}-before-shared.json`));
+        await this.set(canvas, true);
+      }
+    }
+    if (!this.on(canvas)) return { on: false };
+    await loadYjs();
+    this.touch(canvas);
+    this.recordFile(canvas, 'CanvasX');
+    return { on: true, base: this.version(canvas) };
+  }
+
+  /* A hooked CanvasX's save: merged against the version it was made on,
+   * written to fabric.json by NoteX, and whether the canvas now holds more
+   * than the save did - changes from elsewhere CanvasX should draw. */
+  push(canvas, state, base) {
+    if (!this.on(canvas)) throw new SharedError('not-shared', `${canvas} has no shared document - CanvasX saves it itself.`);
+    this.touch(canvas);
+    this.recordFile(canvas, 'CanvasX');
+    const changes = this.merge(canvas, state, base, 'CanvasX');
+    this.writeFile(canvas);
+    return { base: this.version(canvas), changes, merged: !same(stateFromDoc(this.doc(canvas)), state) };
   }
 
   on(canvas) { return Boolean(this.config.shared && this.config.shared[canvas] && this.config.shared[canvas].on); }
@@ -219,7 +312,15 @@ export class SharedDocs {
     let root;
     try { root = JSON.parse(text); } catch (_) { return 0; } // caught half-written: next time
     this.seen.set(canvas, h);
-    return this.record(canvas, stateOf(root), who);
+    if (!this.on(canvas) || !Y) return 0;
+    // Against the version the file was last written or recorded at, so a file
+    // that missed changes since does not take them back (t-48a09ffebe).
+    const state = stateOf(root);
+    const n = this.merge(canvas, state, this.fileBase.has(canvas) ? this.fileBase.get(canvas) : null, who);
+    this.fileBase.set(canvas, this.version(canvas));
+    // The file missed changes the document has: written again, when NoteX may.
+    if (!same(stateFromDoc(this.doc(canvas)), state) && this.mayWrite(canvas)) this.writeFile(canvas);
+    return n;
   }
 
   /* After a NoteX write: what it wrote, as its owner. */

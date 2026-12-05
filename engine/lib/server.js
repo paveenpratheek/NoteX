@@ -65,6 +65,7 @@ export const CANVASX_ORIGINS = ['http://localhost:9075', 'http://127.0.0.1:9075'
 export const LINK_FILE = path.join('.notex', 'link.json');
 export const DEFAULT_RUNTIME = path.join(HERE, '..', '..', 'plugin', 'runtime.json');
 const MAX_JSON = 64 * 1024;
+const MAX_CANVAS_JSON = 64 * 1024 * 1024; // a whole canvas, pictures in it, from CanvasX's hook
 const MAX_SCRIPT_JSON = 512 * 1024; // a script may be 200 KB, escaped once more as JSON (t-00c757e41d)
 // A dropped file comes as its bytes, typed text as JSON (t-70d92dbfb0).
 const MAX_DROP = 100 * 1024 * 1024;
@@ -198,6 +199,10 @@ export async function startServer({
   // A canvas's shared document, where it is switched on (t-1bfef06b2f, t-427282b7c6).
   const shared = new SharedDocs({ dataDir: dir, config, saveConfig, canvasDir: (name) => fabricDir(needWorkspace(), name), log });
   writer.onWrote = (canvas, owner) => shared.wrote(canvas, owner);
+  writer.beforeWrite = (canvas) => { if (shared.on(canvas)) shared.recordFile(canvas, 'CanvasX'); };
+  // A canvas a hooked CanvasX has open takes NoteX's writes (t-bc12a4727c).
+  writer.mayWriteOpen = (canvas) => shared.live(canvas);
+  shared.mayWrite = (canvas) => { try { return !writer.blocked(fabricDir(needWorkspace(), canvas), canvas); } catch (_) { return false; } };
   const sharedHttp = async (fn) => {
     try { return await fn(); } catch (e) {
       if (e instanceof SharedError) throw new HttpError(e.code === 'no-yjs' ? 501 : 409, e.code, e.message);
@@ -611,6 +616,14 @@ export async function startServer({
       if (typeof on !== 'boolean') throw new HttpError(400, 'bad-body', 'Send {"on": true} or {"on": false}.');
       return json(200, { name, shared: await sharedHttp(() => shared.set(name, on)) });
     }
+    // Existing canvases get a shared document when a hooked CanvasX opens them, once switched on (t-d1b0bd809d).
+    if (m('PUT', /^\/api\/shared$/)) {
+      const { convert } = await readJson(req);
+      if (typeof convert !== 'boolean') throw new HttpError(400, 'bad-body', 'Send {"convert": true} or {"convert": false}.');
+      config.sharedConvert = convert;
+      saveConfig();
+      return json(200, { convert });
+    }
     if ((p = m('GET', /^\/api\/fabrics\/([^/]+)\/shared$/))) {
       const name = decodeURIComponent(p[0]);
       fabricDir(needWorkspace(), name);
@@ -703,6 +716,21 @@ export async function startServer({
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
+    /* CanvasX's hook on a canvas with a shared document (t-bc12a4727c): its
+     * version when it opens and every few seconds, and its saves merged
+     * against the version they were made on (t-48a09ffebe). */
+    const sh = /^\/api\/link\/shared\/([^/]+)(\/push)?$/.exec(url.pathname);
+    if (sh) {
+      const name = decodeURIComponent(sh[1]);
+      const fdir = fabricDir(needWorkspace(), name);
+      if (!fs.existsSync(path.join(fdir, 'fabric.json'))) throw new HttpError(404, 'not-found', `No canvas ${name} in the workspace.`);
+      if (req.method === 'GET' && !sh[2]) return json(200, { name, ...(await sharedHttp(() => shared.status(name))) });
+      if (req.method === 'POST' && sh[2]) {
+        const { base, state } = await readJson(req, MAX_CANVAS_JSON);
+        if (!state || typeof state !== 'object' || !Number.isInteger(base)) throw new HttpError(400, 'bad-body', 'Send {"base": <the version you loaded>, "state": <the canvas>}.');
+        return json(200, { name, ...(await sharedHttp(() => shared.push(name, state, base))) });
+      }
+    }
     const r = /^\/api\/link\/canvases\/([^/]+)(\/ask|\/send)?$/.exec(url.pathname);
     if (!r) throw new HttpError(404, 'no-route', `No ${req.method} ${url.pathname}.`);
     const name = decodeURIComponent(r[1]);

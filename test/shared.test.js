@@ -77,7 +77,11 @@ function setup(t) {
   const writer = new Writer({ config, dataDir: data, log: () => {} });
   const make = () => new SharedDocs({ dataDir: data, config, canvasDir: (n) => path.join(ws, n) });
   const shared = make();
+  // Wired as the server wires them (t-427282b7c6, t-bc12a4727c).
   writer.onWrote = (c, owner) => shared.wrote(c, owner);
+  writer.beforeWrite = (c) => { if (shared.on(c)) shared.recordFile(c, 'CanvasX'); };
+  writer.mayWriteOpen = (c) => shared.live(c);
+  shared.mayWrite = (c) => !writer.blocked(path.join(ws, c), c);
   t.after(() => { shared.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, ws, data, config, writer, shared, make, file: path.join(ws, 'Test', 'fabric.json') };
 }
@@ -131,3 +135,87 @@ test('the engine switches a canvas\'s shared document on, and tells who changed 
   assert.equal(got.ops[0].who, 'NoteX');
   assert.equal(typeof got.ops[0].bytes, 'number');
 });
+
+/* CanvasX's hook (t-48a09ffebe, t-bc12a4727c, t-d1b0bd809d). */
+const lock = (ws, name) => fs.writeFileSync(path.join(ws, name, '.fabric_lock'), JSON.stringify({ timestamp: Date.now(), pid: 'tab' }));
+const onDisk = (file) => { const r = JSON.parse(fs.readFileSync(file, 'utf8')); return r.data || r; };
+
+test('a hooked CanvasX\'s save made before an agent\'s write keeps that write: merged against the version it was made on', async (t) => {
+  const { ws, writer, shared, file } = setup(t);
+  await shared.set('Test', true);
+  // CanvasX opens the canvas: it loads the file and is told its version.
+  const loaded = onDisk(file);
+  const { base } = await shared.status('Test');
+  lock(ws, 'Test');
+  // An agent writes while CanvasX has it open - allowed, since CanvasX is hooked.
+  const w = await writer.submit({ script: '<Canvas name="Test"><Totem name="Agent"><Area name="Found"><Text>by the agent</Text></Area></Totem></Canvas>', owner: 'agent-a' });
+  assert.equal(w.status, 'written', JSON.stringify(w.result));
+  assert.ok(shared.version('Test') > base);
+  // CanvasX saves what it had, with the user's edit: the agent's totem is not taken back.
+  const mine = structuredClone(loaded);
+  mine.areas.find((a) => a.id === 'a1').textContent = '- [x] one\n- [ ] two';
+  const r = shared.push('Test', mine, base);
+  assert.equal(r.merged, true, 'the canvas now holds more than CanvasX saved: it draws again');
+  const now = onDisk(file);
+  assert.equal(now.areas.find((a) => a.id === 'a1').textContent, '- [x] one\n- [ ] two');
+  assert.ok(now.totems.some((x) => x.name === 'Agent'), 'the agent\'s totem stays');
+  assert.equal(r.base, shared.version('Test'));
+  // Pushed again from the new version with nothing new: nothing more.
+  assert.equal(shared.push('Test', now, r.base).merged, false);
+});
+
+test('NoteX waits for an open canvas unless a hooked CanvasX has it; a canvas without a shared document is never pushed to', async (t) => {
+  const { ws, writer, shared, config } = setup(t);
+  await shared.set('Test', true);
+  lock(ws, 'Test');
+  shared.touched.clear();
+  const waiting = await writer.submit({ script: '<Canvas name="Test"><Totem name="Later"><Area name="A"><Text>x</Text></Area></Totem></Canvas>', owner: 'agent-a' });
+  assert.equal(waiting.status, 'waiting', 'open in a CanvasX without the hook: it waits');
+  shared.touch('Test');
+  assert.ok(shared.live('Test'));
+  assert.equal(writer.blocked(path.join(ws, 'Test'), 'Test'), false);
+  config.shared.Test.on = false;
+  assert.throws(() => shared.push('Test', canvas(), 0), /has no shared document/);
+});
+
+test('a file saved by a CanvasX without the hook is merged as CanvasX\'s, and what NoteX wrote before it stays', async (t) => {
+  const { writer, shared, file } = setup(t);
+  await shared.set('Test', true);
+  assert.equal((await writer.submit({ script: '<Canvas name="Test"><Totem name="Agent"><Area name="Found"><Text>kept</Text></Area></Totem></Canvas>', owner: 'agent-a' })).status, 'written');
+  const st = onDisk(file);
+  st.areas.find((a) => a.id === 'a2').x = 555;
+  fs.writeFileSync(file, JSON.stringify(st));
+  assert.ok(shared.poll() > 0);
+  const doc = shared.state('Test');
+  assert.equal(doc.areas.find((a) => a.id === 'a2').x, 555);
+  assert.ok(doc.totems.some((x) => x.name === 'Agent'));
+  assert.equal(shared.log10('Test')[0].who, 'CanvasX');
+});
+
+test('through the link: CanvasX asks the version and pushes a save; conversion, once on, backs the canvas up and switches it on', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notex-hook-'));
+  const ws = path.join(root, 'ws');
+  for (const n of ['Test', 'Mine']) { fs.mkdirSync(path.join(ws, n), { recursive: true }); fs.writeFileSync(path.join(ws, n, 'fabric.json'), JSON.stringify(canvas())); }
+  const data = path.join(root, 'data');
+  const s = await startServer({ dataDir: data, port: 0, runtimeFile: path.join(root, 'plugin', 'runtime.json'), log: () => {}, signals: false });
+  t.after(async () => { await s.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const call = (method, p, body) => fetch(s.url + p, { method, headers: { 'x-notex-token': s.token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  await call('PUT', '/api/workspace', { path: ws });
+  const link = JSON.parse(fs.readFileSync(path.join(ws, '.notex', 'link.json'), 'utf8'));
+  const viaLink = (method, p, body) => fetch(s.url + p, { method, headers: { 'x-notex-link': link.token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  assert.deepEqual(await (await viaLink('GET', '/api/link/shared/Test')).json(), { name: 'Test', on: false });
+  await call('PUT', '/api/fabrics/Test/shared', { on: true });
+  const st = await (await viaLink('GET', '/api/link/shared/Test')).json();
+  assert.equal(st.on, true);
+  const mine = canvas(); mine.areas[1].name = 'Box renamed';
+  const pushed = await (await viaLink('POST', '/api/link/shared/Test/push', { base: st.base, state: mine })).json();
+  assert.equal(pushed.merged, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'Test', 'fabric.json'), 'utf8')).areas[1].name, 'Box renamed', 'NoteX wrote the file');
+  assert.equal((await viaLink('POST', '/api/link/shared/Test/push', { state: mine })).status, 400);
+  // Conversion: Mine gets its shared document when CanvasX next asks, backed up first.
+  assert.equal((await call('PUT', '/api/shared', { convert: true })).status, 200);
+  assert.equal((await (await viaLink('GET', '/api/link/shared/Mine')).json()).on, true);
+  const backups = fs.readdirSync(path.join(data, 'scripts', 'backups', 'Mine'));
+  assert.ok(backups.some((f) => f.endsWith('-before-shared.json')));
+});
+

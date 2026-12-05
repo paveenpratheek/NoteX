@@ -82,6 +82,8 @@ export class Writer {
     this.file = path.join(this.dir, 'queue.json');
     this.data = { entries: [], watches: [], upkeep: {} };
     this.onWrote = null; // told (canvas, owner) after each write, for the shared document (t-427282b7c6)
+    this.beforeWrite = null; // told (canvas) before a write, to bring the file up to the shared document
+    this.mayWriteOpen = null; // (canvas) => true while a CanvasX with the hook has it open (t-bc12a4727c)
     try { Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, 'utf8'))); } catch (_) { /* first start */ }
     this.chain = Promise.resolve();
     this.timer = null;
@@ -118,6 +120,8 @@ export class Writer {
   }
 
   isOpen(dir) { return lockAge(dir, this.now()) < this.lockStaleMs; }
+  /* Open, and not by a CanvasX that takes NoteX's writes as it works (t-bc12a4727c). */
+  blocked(dir, canvas) { return this.isOpen(dir) && !(this.mayWriteOpen && this.mayWriteOpen(canvas)); }
 
   /* ------------------------------------------------------------ ledger */
 
@@ -222,7 +226,7 @@ export class Writer {
       fs.writeFileSync(path.join(dir, 'fabric.json'), JSON.stringify(EMPTY_CANVAS()));
       this.log(`Made a new canvas ${entry.canvas} for ${entry.owner}.`);
     }
-    if (this.isOpen(dir)) return false;
+    if (this.blocked(dir, entry.canvas)) return false;
     try {
       const result = this.write(dir, entry.canvas, (state, ledger) => {
         const opts = { owner: entry.owner, fabricDir: dir, mayChange: this.mayChange(ledger) };
@@ -253,6 +257,7 @@ export class Writer {
   /* The safe write itself. change(state, ledger) lays out on a copy of the
    * canvas and returns what it wrote; null back means try again later. */
   write(dir, canvas, change, owner = null) {
+    if (this.beforeWrite) { try { this.beforeWrite(canvas); } catch (e) { this.log(`Bringing ${canvas} up to its shared document failed: ${e.message}`); } }
     const file = path.join(dir, 'fabric.json');
     const text = fs.readFileSync(file, 'utf8');
     let root;
@@ -262,7 +267,7 @@ export class Writer {
     const out = change(state, ledger);
     if (!out) return null;
     // Nothing may have changed while it was laid out: not the file, not the lock.
-    if (this.isOpen(dir) || fs.readFileSync(file, 'utf8') !== text) return null;
+    if (this.blocked(dir, canvas) || fs.readFileSync(file, 'utf8') !== text) return null;
 
     const backups = path.join(this.dir, 'backups', canvas);
     fs.mkdirSync(backups, { recursive: true });
