@@ -136,46 +136,90 @@ test('the engine switches a canvas\'s shared document on, and tells who changed 
   assert.equal(typeof got.ops[0].bytes, 'number');
 });
 
-/* CanvasX's hook (t-48a09ffebe, t-bc12a4727c, t-d1b0bd809d). */
+/* CanvasX direct Yjs sync (Step 6, t-48a09ffebe, t-bc12a4727c, t-d1b0bd809d). */
 const lock = (ws, name) => fs.writeFileSync(path.join(ws, name, '.fabric_lock'), JSON.stringify({ timestamp: Date.now(), pid: 'tab' }));
 const onDisk = (file) => { const r = JSON.parse(fs.readFileSync(file, 'utf8')); return r.data || r; };
+const b64 = (u8) => Buffer.from(u8).toString('base64');
+const u8FromB64 = (s) => new Uint8Array(Buffer.from(s, 'base64'));
 
-test('a hooked CanvasX\'s save made before an agent\'s write keeps that write: merged against the version it was made on', async (t) => {
+test('direct Yjs sync merges character typing, moves and an agent write without losing anything', async (t) => {
   const { ws, writer, shared, file } = setup(t);
   await shared.set('Test', true);
-  // CanvasX opens the canvas: it loads the file and is told its version.
-  const loaded = onDisk(file);
-  const { base } = await shared.status('Test');
+  // Two CanvasX tabs connect via Yjs sync.
+  const tabA = new Y.Doc();
+  const initA = await shared.sync('Test');
+  Y.applyUpdate(tabA, u8FromB64(initA.update));
+  const tabB = new Y.Doc();
+  const initB = await shared.sync('Test');
+  Y.applyUpdate(tabB, u8FromB64(initB.update));
   lock(ws, 'Test');
-  // An agent writes while CanvasX has it open - allowed, since CanvasX is hooked.
+
+  // An agent writes while CanvasX tabs hold the canvas open.
   const w = await writer.submit({ script: '<Canvas name="Test"><Totem name="Agent"><Area name="Found"><Text>by the agent</Text></Area></Totem></Canvas>', owner: 'agent-a' });
   assert.equal(w.status, 'written', JSON.stringify(w.result));
-  assert.ok(shared.version('Test') > base);
-  // CanvasX saves what it had, with the user's edit: the agent's totem is not taken back.
-  const mine = structuredClone(loaded);
-  mine.areas.find((a) => a.id === 'a1').textContent = '- [x] one\n- [ ] two';
-  const r = shared.push('Test', mine, base);
-  assert.equal(r.merged, true, 'the canvas now holds more than CanvasX saved: it draws again');
+
+  // Tab A types at the start of note a1 and moves a2 directly in its Y.Doc.
+  const beforeA = Y.encodeStateVector(tabA);
+  tabA.transact(() => {
+    const tA = tabA.getMap('items').get('a1').get('textContent');
+    tA.delete(3, 1);
+    tA.insert(3, 'x');
+    tabA.getMap('items').get('a2').set('x', 500);
+  });
+  // Tab B concurrently appends a line to the same note a1 and renames a2.
+  const beforeB = Y.encodeStateVector(tabB);
+  tabB.transact(() => {
+    const tB = tabB.getMap('items').get('a1').get('textContent');
+    tB.insert(tB.length, '\n- [ ] three');
+    tabB.getMap('items').get('a2').set('name', 'Box B');
+  });
+
+  const rA = await shared.sync('Test', { base: initA.base, sv: b64(Y.encodeStateVector(tabA)), update: b64(Y.encodeStateAsUpdate(tabA, beforeA)) });
+  if (rA.update) Y.applyUpdate(tabA, u8FromB64(rA.update));
+  const rB = await shared.sync('Test', { base: initB.base, sv: b64(Y.encodeStateVector(tabB)), update: b64(Y.encodeStateAsUpdate(tabB, beforeB)) });
+  if (rB.update) Y.applyUpdate(tabB, u8FromB64(rB.update));
+  // Tab A catches up with Tab B's concurrent ops, then a pure delete from Tab B propagates too.
+  const catchA = await shared.sync('Test', { base: rA.base, sv: b64(Y.encodeStateVector(tabA)) });
+  assert.ok(catchA.update);
+  Y.applyUpdate(tabA, u8FromB64(catchA.update));
+  assert.equal((await shared.sync('Test', { base: catchA.base, sv: b64(Y.encodeStateVector(tabA)) })).update, null);
+
+  const beforeDel = Y.encodeStateVector(tabB);
+  tabB.transact(() => {
+    tabB.getMap('items').delete('d1');
+    const ord = tabB.getArray('order:drawings');
+    ord.delete(0, ord.length);
+  });
+  const delB = await shared.sync('Test', { base: rB.base, sv: b64(Y.encodeStateVector(tabB)), update: b64(Y.encodeStateAsUpdate(tabB, beforeDel)) });
+  assert.equal(delB.update, null);
+  const catchDelA = await shared.sync('Test', { base: catchA.base, sv: b64(Y.encodeStateVector(tabA)) });
+  assert.ok(catchDelA.update, 'pure delete must propagate even though state vector clocks did not grow');
+  Y.applyUpdate(tabA, u8FromB64(catchDelA.update));
+
   const now = onDisk(file);
-  assert.equal(now.areas.find((a) => a.id === 'a1').textContent, '- [x] one\n- [ ] two');
-  assert.ok(now.totems.some((x) => x.name === 'Agent'), 'the agent\'s totem stays');
-  assert.equal(r.base, shared.version('Test'));
-  // Pushed again from the new version with nothing new: nothing more.
-  assert.equal(shared.push('Test', now, r.base).merged, false);
+  assert.deepEqual(sorted(stateFromDoc(tabA)), sorted(now));
+  assert.deepEqual(sorted(stateFromDoc(tabB)), sorted(now));
+  assert.ok(!now.drawings.some((d) => d.id === 'd1'), 'deleted drawing d1 stays gone');
+  assert.ok(now.drawings.some((d) => /by the agent/.test(d.text)), 'agent drawing stays');
+  assert.equal(now.areas.find((a) => a.id === 'a1').textContent, '- [x] one\n- [ ] two\n- [ ] three');
+  assert.equal(now.areas.find((a) => a.id === 'a2').x, 500);
+  assert.equal(now.areas.find((a) => a.id === 'a2').name, 'Box B');
+  assert.ok(now.totems.some((x) => x.name === 'Agent'));
 });
 
-test('NoteX waits for an open canvas unless a hooked CanvasX has it; a canvas without a shared document is never pushed to', async (t) => {
+test('NoteX waits for an open canvas unless a synced CanvasX has it; updates to an unshared canvas are refused', async (t) => {
   const { ws, writer, shared, config } = setup(t);
   await shared.set('Test', true);
   lock(ws, 'Test');
   shared.touched.clear();
   const waiting = await writer.submit({ script: '<Canvas name="Test"><Totem name="Later"><Area name="A"><Text>x</Text></Area></Totem></Canvas>', owner: 'agent-a' });
-  assert.equal(waiting.status, 'waiting', 'open in a CanvasX without the hook: it waits');
+  assert.equal(waiting.status, 'waiting', 'open in a CanvasX without sync: it waits');
   shared.touch('Test');
   assert.ok(shared.live('Test'));
   assert.equal(writer.blocked(path.join(ws, 'Test'), 'Test'), false);
   config.shared.Test.on = false;
-  assert.throws(() => shared.push('Test', canvas(), 0), /has no shared document/);
+  assert.equal((await shared.sync('Test')).on, false);
+  await assert.rejects(() => shared.sync('Test', { update: 'AQ==' }), /has no shared document/);
 });
 
 test('a file saved by a CanvasX without the hook is merged as CanvasX\'s, and what NoteX wrote before it stays', async (t) => {
@@ -192,7 +236,7 @@ test('a file saved by a CanvasX without the hook is merged as CanvasX\'s, and wh
   assert.equal(shared.log10('Test')[0].who, 'CanvasX');
 });
 
-test('through the link: CanvasX asks the version and pushes a save; conversion, once on, backs the canvas up and switches it on', async (t) => {
+test('through the link: CanvasX syncs Yjs operations directly; conversion backs the canvas up and switches it on', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notex-hook-'));
   const ws = path.join(root, 'ws');
   for (const n of ['Test', 'Mine']) { fs.mkdirSync(path.join(ws, n), { recursive: true }); fs.writeFileSync(path.join(ws, n, 'fabric.json'), JSON.stringify(canvas())); }
@@ -205,13 +249,16 @@ test('through the link: CanvasX asks the version and pushes a save; conversion, 
   const viaLink = (method, p, body) => fetch(s.url + p, { method, headers: { 'x-notex-link': link.token, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   assert.deepEqual(await (await viaLink('GET', '/api/link/shared/Test')).json(), { name: 'Test', on: false });
   await call('PUT', '/api/fabrics/Test/shared', { on: true });
-  const st = await (await viaLink('GET', '/api/link/shared/Test')).json();
+  const st = await (await viaLink('POST', '/api/link/shared/Test/sync', {})).json();
   assert.equal(st.on, true);
-  const mine = canvas(); mine.areas[1].name = 'Box renamed';
-  const pushed = await (await viaLink('POST', '/api/link/shared/Test/push', { base: st.base, state: mine })).json();
-  assert.equal(pushed.merged, false);
+  const client = new Y.Doc();
+  Y.applyUpdate(client, u8FromB64(st.update));
+  const before = Y.encodeStateVector(client);
+  client.getMap('items').get('a2').set('name', 'Box renamed');
+  const synced = await (await viaLink('POST', '/api/link/shared/Test/sync', { base: st.base, sv: b64(Y.encodeStateVector(client)), update: b64(Y.encodeStateAsUpdate(client, before)) })).json();
+  assert.equal(synced.update, null);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ws, 'Test', 'fabric.json'), 'utf8')).areas[1].name, 'Box renamed', 'NoteX wrote the file');
-  assert.equal((await viaLink('POST', '/api/link/shared/Test/push', { state: mine })).status, 400);
+  assert.equal((await viaLink('POST', '/api/link/shared/Test/sync', { sv: 'bad-base64!' })).status, 400);
   // Conversion: Mine gets its shared document when CanvasX next asks, backed up first.
   assert.equal((await call('PUT', '/api/shared', { convert: true })).status, 200);
   assert.equal((await (await viaLink('GET', '/api/link/shared/Mine')).json()).on, true);

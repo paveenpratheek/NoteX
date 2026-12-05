@@ -205,7 +205,7 @@ export async function startServer({
   shared.mayWrite = (canvas) => { try { return !writer.blocked(fabricDir(needWorkspace(), canvas), canvas); } catch (_) { return false; } };
   const sharedHttp = async (fn) => {
     try { return await fn(); } catch (e) {
-      if (e instanceof SharedError) throw new HttpError(e.code === 'no-yjs' ? 501 : 409, e.code, e.message);
+      if (e instanceof SharedError) throw new HttpError(e.code === 'no-yjs' ? 501 : e.code === 'bad-sync' ? 400 : 409, e.code, e.message);
       throw e;
     }
   };
@@ -716,19 +716,21 @@ export async function startServer({
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
-    /* CanvasX's hook on a canvas with a shared document (t-bc12a4727c): its
-     * version when it opens and every few seconds, and its saves merged
-     * against the version they were made on (t-48a09ffebe). */
-    const sh = /^\/api\/link\/shared\/([^/]+)(\/push)?$/.exec(url.pathname);
+    /* CanvasX's direct Yjs sync on a canvas with a shared document (Step 6):
+     * GET returns status/version; POST /sync applies CanvasX's Yjs operations
+     * and returns missing updates from NoteX or other tabs. */
+    const sh = /^\/api\/link\/shared\/([^/]+)(\/sync)?$/.exec(url.pathname);
     if (sh) {
       const name = decodeURIComponent(sh[1]);
       const fdir = fabricDir(needWorkspace(), name);
       if (!fs.existsSync(path.join(fdir, 'fabric.json'))) throw new HttpError(404, 'not-found', `No canvas ${name} in the workspace.`);
       if (req.method === 'GET' && !sh[2]) return json(200, { name, ...(await sharedHttp(() => shared.status(name))) });
       if (req.method === 'POST' && sh[2]) {
-        const { base, state } = await readJson(req, MAX_CANVAS_JSON);
-        if (!state || typeof state !== 'object' || !Number.isInteger(base)) throw new HttpError(400, 'bad-body', 'Send {"base": <the version you loaded>, "state": <the canvas>}.');
-        return json(200, { name, ...(await sharedHttp(() => shared.push(name, state, base))) });
+        const { sv = null, update = null, base = null } = await readJson(req, MAX_CANVAS_JSON);
+        if ((sv !== null && typeof sv !== 'string') || (update !== null && typeof update !== 'string') || (base !== null && !Number.isInteger(base))) {
+          throw new HttpError(400, 'bad-body', 'Send {"base": <version>, "sv": "<base64>", "update": "<base64>"} (optional).');
+        }
+        return json(200, { name, ...(await sharedHttp(() => shared.sync(name, { sv, update, base }))) });
       }
     }
     const r = /^\/api\/link\/canvases\/([^/]+)(\/ask|\/send)?$/.exec(url.pathname);

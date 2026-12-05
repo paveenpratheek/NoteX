@@ -10,12 +10,10 @@
  * operation naming who made it. fabric.json stays the file every program
  * reads.
  *
- * The bridge (t-427282b7c6) turns changes into operations by comparing the
- * canvas as it now stands with the document: after every NoteX write, as
- * that write's owner, and when fabric.json changes on disk otherwise, as
- * CanvasX. Words change by their differing middle only, so edits at the
- * two ends of one note made in two copies merge. Merging into a canvas
- * CanvasX has open waits for CanvasX's hook (step 5).
+ * The bridge (t-427282b7c6) turns changes into operations when NoteX writes
+ * an agent script (Writer.onWrote) or when fabric.json changes on disk
+ * without a synced CanvasX; a synced CanvasX swaps direct Yjs operations
+ * through sync() (Step 6).
  *
  * Yjs loads only when a canvas is switched on (t-d42551d844).
  */
@@ -152,6 +150,13 @@ export function stateFromDoc(doc) {
 const stateOf = (root) => (root && root.data ? root.data : root);
 const hash = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
+function decodeB64(text, field) {
+  if (typeof text !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(text) || text.length % 4 !== 0) {
+    throw new SharedError('bad-sync', `Invalid base64 in ${field}.`);
+  }
+  return new Uint8Array(Buffer.from(text, 'base64'));
+}
+
 /* The shared documents of the canvases switched on for one, kept in
  * <data>/shared.db: each operation with its time and who made it, and now
  * and then the whole document, so it opens quickly. */
@@ -220,12 +225,9 @@ export class SharedDocs {
   touch(canvas) { this.touched.set(canvas, this.now()); }
   live(canvas) { return this.on(canvas) && this.now() - (this.touched.get(canvas) || 0) < LIVE_MS; }
 
-  /* What a hooked CanvasX asks when it opens a canvas, and every few
-   * seconds after: whether the canvas has a shared document, and its
-   * version - the file brought up to date with the document first. A
-   * canvas without one gets one now when the user switched conversion on,
-   * its fabric.json backed up first (t-d1b0bd809d). */
-  async status(canvas) {
+  /* Ensure conversion (when enabled), load Yjs, mark CanvasX live and catch up
+   * from any disk change before returning whether the canvas is shared. */
+  async _prepare(canvas) {
     if (!this.on(canvas) && this.config.sharedConvert && this.canvasDir) {
       const file = path.join(this.canvasDir(canvas), 'fabric.json');
       if (fs.existsSync(file)) {
@@ -235,23 +237,51 @@ export class SharedDocs {
         await this.set(canvas, true);
       }
     }
-    if (!this.on(canvas)) return { on: false };
+    if (!this.on(canvas)) return false;
     await loadYjs();
     this.touch(canvas);
     this.recordFile(canvas, 'CanvasX');
+    return true;
+  }
+
+  /* What a hooked CanvasX asks when checking status: whether the canvas has a
+   * shared document and its version (t-d1b0bd809d). */
+  async status(canvas) {
+    if (!(await this._prepare(canvas))) return { on: false };
     return { on: true, base: this.version(canvas) };
   }
 
-  /* A hooked CanvasX's save: merged against the version it was made on,
-   * written to fabric.json by NoteX, and whether the canvas now holds more
-   * than the save did - changes from elsewhere CanvasX should draw. */
-  push(canvas, state, base) {
-    if (!this.on(canvas)) throw new SharedError('not-shared', `${canvas} has no shared document - CanvasX saves it itself.`);
-    this.touch(canvas);
-    this.recordFile(canvas, 'CanvasX');
-    const changes = this.merge(canvas, state, base, 'CanvasX');
-    this.writeFile(canvas);
-    return { base: this.version(canvas), changes, merged: !same(stateFromDoc(this.doc(canvas)), state) };
+  /* Direct Yjs sync with CanvasX (Step 6): apply any Yjs update CanvasX sent,
+   * keep fabric.json in step on disk, and return the server's version, state
+   * vector, and any operations CanvasX has not seen since `base`. */
+  async sync(canvas, { sv = null, update = null, base = null } = {}) {
+    if (!(await this._prepare(canvas))) {
+      if (update) throw new SharedError('not-shared', `${canvas} has no shared document - CanvasX saves it itself.`);
+      return { on: false };
+    }
+    const doc = this.doc(canvas);
+    const before = this.version(canvas);
+    if (update) {
+      const bytes = decodeB64(update, 'update');
+      if (bytes.byteLength) {
+        try { Y.applyUpdate(doc, bytes, 'CanvasX'); } catch (_) { throw new SharedError('bad-sync', 'Malformed Yjs update.'); }
+        this.writeFile(canvas);
+      }
+    }
+    try {
+      const clientSv = sv ? decodeB64(sv, 'sv') : null;
+      const upToDate = base != null && Number(base) >= before;
+      let outUpdate = null;
+      if (!upToDate) {
+        const diff = clientSv ? Y.encodeStateAsUpdate(doc, clientSv) : Y.encodeStateAsUpdate(doc);
+        // An empty Yjs diff against a client state vector is 2 bytes ([0, 0]).
+        if (!clientSv || diff.byteLength > 2) outUpdate = Buffer.from(diff).toString('base64');
+      }
+      return { on: true, base: this.version(canvas), sv: Buffer.from(Y.encodeStateVector(doc)).toString('base64'), update: outUpdate };
+    } catch (e) {
+      if (e instanceof SharedError) throw e;
+      throw new SharedError('bad-sync', 'Malformed Yjs state vector.');
+    }
   }
 
   on(canvas) { return Boolean(this.config.shared && this.config.shared[canvas] && this.config.shared[canvas].on); }
