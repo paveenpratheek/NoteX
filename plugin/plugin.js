@@ -219,6 +219,7 @@ async function openFabric(name) {
   renderSync(S.built.sync);
   renderRules(S.built.rules);
   renderScripts();
+  loadLive(name);
   // A finished job's line is about its own canvas, not this one.
   const job = S.state && S.state.reading;
   if (job && job.finished && job.fabric !== name) $('reading').hidden = true;
@@ -383,6 +384,54 @@ async function toggleSync() {
     toast(on ? `${S.fabric} is kept in RAGX - synced now and 15 s after each save.` : `${S.fabric} is no longer synced; what RAGX has stays.`);
     loadFabrics();
   } catch (e) { toast(e.message, true); }
+}
+
+/* ---------------------------------------------------------- live editing */
+
+/* The open canvas's Live editing switch: its shared document on or off, and
+ * since when and who changed it last (t-b4783809a7). An agent canvas is
+ * drawn from its scripts and only shown in CanvasX, so its switch is off. */
+function renderLive(report, error = null) {
+  const btn = $('live-btn');
+  const line = $('live-line');
+  const agentOwned = Boolean((S.fabrics.find((f) => f.name === S.fabric) || {}).agent);
+  // An engine older than this page has no shared route: no switch.
+  btn.hidden = Boolean(error && error.status === 404);
+  const on = Boolean(report && report.on);
+  btn.setAttribute('aria-checked', String(on));
+  btn.disabled = agentOwned && !on;
+  btn.title = agentOwned ? (on ? 'Assigned to the agent: NoteX draws it from its scripts, so press to switch live editing off'
+    : 'Assigned to the agent: NoteX draws it from its scripts and CanvasX only shows it, so it is not edited live')
+    : on ? 'Live editing: CanvasX and agents edit this canvas together. Press to stop; what was kept stays.'
+      : 'Live editing: CanvasX and agents edit this canvas together, every change kept as an operation';
+  line.classList.toggle('bad', Boolean(error));
+  if (error) { line.hidden = btn.hidden; line.textContent = error.message; return; }
+  line.hidden = !on;
+  if (!on) return;
+  const last = report.last ? ` · last change by ${report.last.who || 'NoteX'} ${ago(report.last.at)}` : '';
+  line.textContent = `Edited live in CanvasX since ${new Date(report.since).toLocaleString()} · ${report.ops} change${report.ops === 1 ? '' : 's'} kept${last}. Reopen it in CanvasX if it was open when switched on.`;
+}
+
+async function loadLive(name) {
+  try {
+    const r = await engine.shared(name);
+    if (S.fabric === name) renderLive(r.shared);
+  } catch (e) { if (S.fabric === name) renderLive(null, e); }
+}
+
+async function toggleLive() {
+  if (!S.fabric) return;
+  const name = S.fabric;
+  const on = $('live-btn').getAttribute('aria-checked') !== 'true';
+  $('live-btn').disabled = true;
+  try {
+    const r = await engine.setShared(name, on);
+    if (S.fabric === name) renderLive(r.shared);
+    toast(on ? `${name} is edited live: reopen it in CanvasX if it is open there.` : `${name} is no longer edited live; CanvasX saves its fabric.json again, and what was kept stays.`);
+  } catch (e) {
+    toast(e.message, true);
+    if (S.fabric === name) await loadLive(name);
+  }
 }
 
 /* ---------------------------------------------------------- rules canvas */
@@ -1060,6 +1109,7 @@ $('ws-change').addEventListener('click', () => { $('ws-path').value = S.state.wo
 $('reload').addEventListener('click', loadFabrics);
 $('read-btn').addEventListener('click', readImages);
 $('sync-btn').addEventListener('click', toggleSync);
+$('live-btn').addEventListener('click', toggleLive);
 $('rules-btn').addEventListener('click', toggleRules);
 $('ragx-btn').addEventListener('click', setRagxFolder);
 $('filter').addEventListener('input', () => S.built && renderTree());

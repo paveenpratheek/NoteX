@@ -72,10 +72,11 @@
     </aside>
     <aside class="sheet places" aria-label="Places">
       <div class="title-row"><h1 id="places-title">Places</h1><span class="note" id="built"></span></div>
-      <div class="switches"><button id="rules-btn" class="switch" role="switch" aria-checked="false" title="Make this the rules canvas: its own words become rules every agent loads">Rules canvas</button><button id="sync-btn" class="switch" role="switch" aria-checked="false" title="Keep this canvas in RAGX: synced now and after each save">Keep in RAGX</button><button id="read-btn" title="Have RAGX read this fabric's images with Haiku, two at a time">Read images</button></div>
+      <div class="switches"><button id="rules-btn" class="switch" role="switch" aria-checked="false" title="Make this the rules canvas: its own words become rules every agent loads">Rules canvas</button><button id="sync-btn" class="switch" role="switch" aria-checked="false" title="Keep this canvas in RAGX: synced now and after each save">Keep in RAGX</button><button id="live-btn" class="switch" role="switch" aria-checked="false" title="Live editing: CanvasX and agents edit this canvas together, every change kept as an operation">Live editing</button><button id="read-btn" title="Have RAGX read this fabric's images with Haiku, two at a time">Read images</button></div>
       <div class="lines">
         <div class="note line-card" id="reading" hidden></div>
         <div class="note line-card" id="sync-line" hidden></div>
+        <div class="note line-card" id="live-line" hidden></div>
         <div class="note line-card" id="rules-line" hidden></div>
         <div class="note line-card" id="scripts-line" hidden></div>
       </div>

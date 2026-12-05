@@ -94,6 +94,8 @@ export class Engine {
   agentCanvas(name) { return this.json('GET', `/api/agent-canvases/${encodeURIComponent(name)}`); }
   setAgent(name, on) { return this.json('PUT', `/api/fabrics/${encodeURIComponent(name)}/agent`, { on }); }
   render(name) { return this.json('POST', `/api/fabrics/${encodeURIComponent(name)}/render`); }
+  shared(name) { return this.json('GET', `/api/fabrics/${encodeURIComponent(name)}/shared`); }
+  setShared(name, on) { return this.json('PUT', `/api/fabrics/${encodeURIComponent(name)}/shared`, { on }); }
   setHistory(name, on) { return this.json('PUT', `/api/fabrics/${encodeURIComponent(name)}/history`, { on }); }
   // The phone over the USB cable (t-71306596ff).
   phone() { return this.json('GET', '/api/phone'); }
