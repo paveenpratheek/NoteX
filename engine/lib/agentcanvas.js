@@ -32,7 +32,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { parseScript, ScriptError, LIMITS, unlabel, BOX_ID, BOX_ID_TAGS } from './script.js';
+import { parseScript, ScriptError, LIMITS, unlabel, BOX_ID, BOX_ID_TAGS, escapeText, escapeAttr } from './script.js';
 import { layoutTotem, Refusal, move, newIds, emitLateWires } from './layout.js';
 import { visualBox } from './measure.js';
 import { bboxDistance } from './geometry.js';
@@ -202,6 +202,96 @@ export function boxTexts(script) {
     if (n.attrs.id) out.set(n.attrs.id, script.slice(n.start, n.closeEnd ?? n.openEnd));
   }
   return out;
+}
+
+/* What each box with an id is called, for saying which boxes a write
+ * would lose. */
+function boxNames(script) {
+  const out = new Map();
+  try {
+    const parsed = parseScript(script);
+    if (parsed.kind === 'totem') for (const b of boxAddresses(parsed.totem)) if (b.node.attrs.id) out.set(b.node.attrs.id, b.node.attrs.name || `a text in ${b.key.split(' > ').slice(-2, -1)[0] || parsed.totem.attrs.name}`);
+  } catch (_) { /* nothing to name */ }
+  return out;
+}
+
+/* Parts of a script cut out, each with the line it stood on when nothing
+ * else is on that line; parts inside another part go with it. */
+function cutSpans(text, spans) {
+  const sorted = spans.slice().sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const outer = [];
+  for (const s of sorted) if (!outer.some((o) => s[0] >= o[0] && s[1] <= o[1])) outer.push(s);
+  let out = text;
+  for (let [s, e] of outer.sort((a, b) => b[0] - a[0])) {
+    const ls = out.lastIndexOf('\n', s - 1) + 1;
+    const le = out.indexOf('\n', e);
+    const lineEnd = le < 0 ? out.length : le;
+    if (!out.slice(ls, s).trim() && !out.slice(e, lineEnd).trim()) { s = ls; e = le < 0 ? lineEnd : le + 1; }
+    out = `${out.slice(0, s)}${out.slice(e)}`;
+  }
+  return out;
+}
+
+/* <Edit id> and <Remove id> on a kept totem script, by lasting box id
+ * (t-6168aa7aed): an Edit changes a note's or text's words or renames a
+ * box, carrying a new name into the links and progress bars that name it
+ * in this totem; a Remove cuts the box, all inside it, and the links and
+ * bars aimed at what goes. Nothing else in the script changes. */
+export function editById(script, edits) {
+  let text = script;
+  const end = (n) => n.closeEnd ?? n.openEnd;
+  for (const e of edits) {
+    const parsed = parseScript(text);
+    if (parsed.kind !== 'totem') throw new Refusal('the kept script is not a totem script.');
+    const nodes = [];
+    const walk = (n) => { for (const c of n.children || []) { nodes.push(c); walk(c); } };
+    walk(parsed.totem);
+    const target = nodes.find((n) => BOX_ID_TAGS.has(n.tag) && n.attrs.id === e.attrs.id);
+    if (!target) throw new Refusal(`no box in ${parsed.totem.attrs.name} has the id ${e.attrs.id}.`);
+    const inside = new Set([target]);
+    const mark = (n) => { for (const c of n.children || []) { inside.add(c); mark(c); } };
+    mark(target);
+    const wires = nodes.filter((n) => (n.tag === 'Link' || n.tag === 'Line') && n.ends);
+    const bars = nodes.filter((n) => n.tag === 'ProgressBarLink' && n.note);
+    if (e.tag === 'Remove') {
+      const spans = [[target.start, end(target)]];
+      for (const w of wires) if (inside.has(w.ends.from) || inside.has(w.ends.to)) spans.push([w.start, end(w)]);
+      for (const b of bars) if (inside.has(b.note)) spans.push([b.start, end(b)]);
+      text = cutSpans(text, spans);
+      continue;
+    }
+    const swaps = []; // [start, end, new text]
+    const name = e.attrs.name;
+    if (name !== undefined) {
+      if (!target.attrs.name) throw new Refusal(`<${target.tag}> ${e.attrs.id} has no name to change.`);
+      const open = text.slice(target.start, target.openEnd);
+      swaps.push([target.start, target.openEnd, open.replace(/\sname="[^"]*"/, ` name="${escapeAttr(name)}"`)]);
+      // Links and bars in this totem that name the box, or a box inside it, follow the new name.
+      const old = norm(target.attrs.name);
+      const rename = (v) => v.split('>').map((seg) => (norm(seg) === old || norm(unlabel(seg)) === old ? ` ${name} `.replace(/^ /, seg.startsWith(' ') ? ' ' : '').replace(/ $/, seg.endsWith(' ') ? ' ' : '') : seg)).join('>');
+      for (const w of wires) {
+        if (inside.has(w) || !(inside.has(w.ends.from) || inside.has(w.ends.to))) continue;
+        let tag = text.slice(w.start, w.openEnd);
+        for (const k of ['from', 'to']) tag = tag.replace(new RegExp(`\\s${k}="([^"]*)"`), (m, v) => ` ${k}="${escapeAttr(rename(v.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&amp;/g, '&')))}"`);
+        swaps.push([w.start, w.openEnd, tag]);
+      }
+      for (const b of bars) {
+        if (inside.has(b) || !inside.has(b.note)) continue;
+        swaps.push([b.openEnd, b.closeStart, escapeText(rename(b.text))]);
+      }
+    }
+    if (e.text && e.text.trim()) {
+      if (target.tag !== 'Note' && target.tag !== 'Text') throw new Refusal(`<${target.tag}> ${e.attrs.id} holds no words of its own - edit a note or text inside it.`);
+      if (target.selfClose || target.attrs.drop) throw new Refusal(`${e.attrs.id} takes its words from a drop - its words cannot be edited.`);
+      swaps.push([target.openEnd, target.closeStart, escapeText(e.text)]);
+    }
+    for (const [s, en, rep] of swaps.sort((a, b) => b[0] - a[0])) text = `${text.slice(0, s)}${rep}${text.slice(en)}`;
+  }
+  try { parseScript(text); } catch (err) {
+    if (err instanceof ScriptError) throw new Refusal(`with the edit made, the totem's script ${err.line ? `(line ${err.line} there) ` : ''}would not read: ${err.message}`);
+    throw err;
+  }
+  return text;
 }
 
 /* A lock is a lease of 5 minutes, renewed by asking again (t-16ba607b08). */
@@ -841,11 +931,31 @@ export class AgentCanvases {
       return this.writer.finish(entry, status, result);
     };
     const parsed = parseScript(entry.script);
-    // Item ids change with every render (t-d823364b84), so <Edit id> and <Remove id> cannot name anything here (t-c552268797).
-    if (parsed.kind === 'edit') {
-      return finish('refused', { message: `${entry.canvas} is an agent canvas, drawn from whole totem scripts - <Edit> and <Remove> cannot change it. Send the whole <Totem> script with your change, or <Add at="Totem (totem) > place"> to add to a place.` });
-    }
     try {
+      // Edit and Remove by a box's lasting id, which survives redraws now (t-6168aa7aed, superseding t-c552268797).
+      if (parsed.kind === 'edit') {
+        const totems = this.layout(entry.canvas).totems;
+        const groups = new Map();
+        for (const e of parsed.edits) {
+          if (!BOX_ID.test(e.attrs.id)) throw new Refusal(`on an agent canvas <${e.tag}> names a box by its lasting id, id="bx-..." as notex_read shows it - not ${e.attrs.id}.`);
+          const t = totems.find((x) => (this.read(entry.canvas, x.file) || '').includes(`id="${e.attrs.id}"`));
+          if (!t) throw new Refusal(`no box on ${entry.canvas} has the id ${e.attrs.id}.`);
+          if (!groups.has(t)) groups.set(t, []);
+          groups.get(t).push(e);
+        }
+        const overrides = [];
+        for (const [t, edits] of groups) {
+          const kept = this.read(entry.canvas, t.file);
+          const script = editById(kept, edits);
+          const clash = this.lockClash(entry.canvas, kept, script, parsed.lock);
+          if (clash) throw new Refusal(`box ${clash.id} is being edited by ${clash.owner} until ${utc(clash.expires)} - read it again after that, or work on another box.`);
+          overrides.push({ name: t.name, id: t.id, script, owner: entry.owner });
+        }
+        const r = this.render(entry.canvas, { overrides });
+        if (r === null) return false;
+        if (parsed.lock) this.unlock(entry.canvas, parsed.lock);
+        return finish('written', r);
+      }
       let override, branch = null;
       if (parsed.kind === 'replace') {
         // One box sent back in place of the one read, if it has not changed since (t-95ba95f757).
@@ -888,7 +998,15 @@ export class AgentCanvases {
       if (parsed.kind === 'totem') override.script = override.script.replace(/(<Totem\b(?:[^>"]|"[^"]*")*?)\s+lock="[^"]*"/, '$1');
       const keptT = this.layout(entry.canvas).totems.find((x) => (override.id ? x.id === override.id : norm(x.name) === norm(override.name)));
       const kept = keptT ? this.read(entry.canvas, keptT.file) : null;
-      const clash = kept != null ? this.lockClash(entry.canvas, kept, withBoxIds(withId(override.script, keptT.id), kept), token) : null;
+      const next = kept != null ? withBoxIds(withId(override.script, keptT.id), kept) : null;
+      // A whole totem sent back with a box missing loses it by mistake; Remove takes one on purpose (t-a19b148b6b).
+      if (parsed.kind === 'totem' && kept != null) {
+        const now = boxTexts(next);
+        const names = boxNames(kept);
+        const lost = [...boxTexts(kept).keys()].filter((id) => !now.has(id));
+        if (lost.length) throw new Refusal(`this would take ${lost.length === 1 ? 'a box' : `${lost.length} boxes`} off ${keptT.name}: ${lost.map((id) => `"${names.get(id) || id}" (${id})`).join(', ')}. Keep each box's id="bx-..." when you send a totem back; to take a box off, send <Remove id="..."> instead.`);
+      }
+      const clash = kept != null ? this.lockClash(entry.canvas, kept, next, token) : null;
       if (clash) throw new Refusal(`box ${clash.id} is being edited by ${clash.owner} until ${utc(clash.expires)} - read it again after that, or work on another box.`);
       const r = this.render(entry.canvas, { override, branch });
       if (r !== null && token) this.unlock(entry.canvas, token); // the holder's write releases its lock

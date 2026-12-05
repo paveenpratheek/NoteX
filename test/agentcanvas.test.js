@@ -94,27 +94,28 @@ test('a totem that grows wider pushes the totem after it, never the one before',
   await writer.submit({ script: totem('A', '<Area name="One"><Text>a</Text></Area>'), owner: 'claude' });
   await writer.submit({ script: totem('B', '<Area name="Two"><Text>b</Text></Area>'), owner: 'claude' });
   const was = totemsAt();
-  const wide = '<Row>' + ['P', 'Q', 'R', 'S', 'U'].map((n) => `<Area name="${n}"><Text>wide</Text></Area>`).join('') + '</Row>';
+  // It keeps its box One: a whole totem may not drop a box (t-a19b148b6b).
+  const wide = '<Row>' + ['One', 'P', 'Q', 'R', 'S'].map((n) => `<Area name="${n}"><Text>${n === 'One' ? 'a' : 'wide'}</Text></Area>`).join('') + '</Row>';
   await writer.submit({ script: totem('A', wide), owner: 'claude' });
   const now = totemsAt();
   assert.ok(Math.abs(now.A - was.A) > 0, 'A is centred over its wider content');
   assert.ok(now.B > was.B, 'B moved right to stay clear of A');
 });
 
-test('<Edit> and <Remove> are refused on an agent canvas, and a script that does not draw changes nothing', async (t) => {
+test('<Edit> and <Remove> name a box by its lasting id on an agent canvas, and a script that does not draw changes nothing', async (t) => {
   const { writer, board } = setup(t);
   await writer.submit({ script: totem('Engine', '<Area name="Ingest"><Text>x</Text></Area>'), owner: 'claude' });
   const before = fs.readFileSync(path.join(board, 'fabric.json'), 'utf8');
   const edit = await writer.submit({ script: '<Canvas name="Board"><Edit id="a-1">y</Edit></Canvas>', owner: 'claude' });
   assert.equal(edit.status, 'refused');
-  assert.match(edit.result.message, /<Edit> and <Remove> cannot change it.*<Add at=/);
+  assert.match(edit.result.message, /names a box by its lasting id, id="bx-\.\.\."/);
   const lost = await writer.submit({ script: '<Add canvas="Board" at="Engine (totem) > Nowhere"><Text>y</Text></Add>', owner: 'claude' });
   assert.equal(lost.status, 'refused');
   assert.match(lost.result.message, /names no place in Engine's script.*"Engine \(totem\) > Ingest"/);
   const noTotem = await writer.submit({ script: '<Add canvas="Board" at="Other (totem) > Ingest"><Text>y</Text></Add>', owner: 'claude' });
   assert.equal(noTotem.status, 'refused');
   assert.match(noTotem.result.message, /no totem "Other"/);
-  const bad = await writer.submit({ script: totem('Engine', '<File path="C:/no/such/file.pdf"/>'), owner: 'claude' });
+  const bad = await writer.submit({ script: totem('Engine', '<Area name="Ingest"><Text>x</Text></Area><File path="C:/no/such/file.pdf"/>'), owner: 'claude' });
   assert.equal(bad.status, 'refused');
   assert.match(bad.result.message, /no file at/);
   assert.equal(fs.readFileSync(path.join(board, 'fabric.json'), 'utf8'), before);
@@ -203,7 +204,8 @@ test('totems stay TOTEM_GAP apart and CanvasX\'s grouping gives each only its ow
   await writer.submit({ script: totem('A', '<Area name="One"><Text>a</Text></Area>'), owner: 'claude' });
   await writer.submit({ script: totem('B', '<Area name="Two"><Text>b</Text></Area>'), owner: 'claude' });
   for (const n of [2, 4, 6]) {
-    const row = '<Row>' + Array.from({ length: n }, (_, i) => `<Area name="Box ${i}"><Text>wide</Text></Area>`).join('') + '</Row>';
+    // Box One stays: a whole totem may not drop a box (t-a19b148b6b).
+    const row = '<Row><Area name="One"><Text>a</Text></Area>' + Array.from({ length: n }, (_, i) => `<Area name="Box ${i}"><Text>wide</Text></Area>`).join('') + '</Row>';
     assert.equal((await writer.submit({ script: totem('A', row), owner: 'claude' })).status, 'written');
     const { reach, wrong } = await spacing(board, agent);
     assert.ok(reach.B.minX - reach.A.maxX >= TOTEM_GAP - 1, `A has ${n} boxes: B starts ${Math.round(reach.B.minX - reach.A.maxX)} right of A`);
@@ -421,7 +423,7 @@ test('on an agent canvas the plan label stays in the script through an <Add>, an
   const drawn = readFabric(board).state.totems.find((x) => x.name === 'Build Plan 2');
   assert.equal(drawn.plan, 'AutomatU');
   // A whole script sent back without it takes the label off: it is the script's.
-  assert.equal((await writer.submit({ script: plan.replace(' plan="AutomatU"', ''), owner: 'claude' })).status, 'written');
+  assert.equal((await writer.submit({ script: agent.scripts('Board')[0].script.replace(' plan="AutomatU"', ''), owner: 'claude' })).status, 'written');
   assert.equal(readFabric(board).state.totems.find((x) => x.name === 'Build Plan 2').plan, undefined);
 });
 
@@ -621,7 +623,7 @@ test('a lock covers its box and what is inside it, not the boxes beside it; two 
   assert.equal((await writer.submit({ script: '<Add canvas="Board" at="Plan (totem) > Build"><Text>z</Text></Add>', owner: 'agent-b' })).status, 'refused');
   // A lock on a box inside it, or on the totem as a whole, is refused.
   assert.throws(() => agent.lock('Board', { ids: [id('Box 1')], owner: 'agent-b' }), /being edited by agent-a/);
-  const whole = await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] gone</Note></Area>'), owner: 'agent-b' });
+  const whole = await writer.submit({ script: agent.scripts('Board')[0].script.replace('- [ ] one', '- [ ] changed'), owner: 'agent-b' });
   assert.equal(whole.status, 'refused');
   assert.match(whole.result.message, /being edited by agent-a/);
   assert.ok(agent.unlock('Board', build.token));
@@ -663,5 +665,67 @@ test('locking a box in a totem kept before ids gives the totem its ids first; a 
   assert.match(l.boxes[0].id, /^bx-[0-9a-f]{10}$/);
   assert.match(fs.readFileSync(file, 'utf8'), /<Area id="bx-[0-9a-f]{10}" name="Build">/);
   assert.throws(() => parseScript(`<Replace canvas="Board" id="${l.boxes[0].id}" base="x" lock="key"><Note name="Box 1">x</Note></Replace>`), /is not a lock token/);
+});
+
+/* Edit and Remove by lasting box id on agent canvases, and whole totems that would drop a box (t-6168aa7aed, t-a19b148b6b). */
+async function editPlan(t) {
+  const s = setup(t);
+  const plan = totem('Plan', '<Area name="Build"><Note name="Todo">- [ ] one\n- [ ] two</Note><Note name="Done">- [x] zero</Note><ProgressBarLink>Todo</ProgressBarLink></Area><Area name="Later"><Text>x</Text></Area><Link from="Build" to="Later"/>');
+  assert.equal((await s.writer.submit({ script: plan, owner: 'claude' })).status, 'written');
+  const id = (name) => new RegExp(`id="(bx-[0-9a-f]{10})" name="${name}"`).exec(s.agent.read('Board', fileOf(s.data, 'Plan')))[1];
+  return { ...s, id, kept: () => s.agent.read('Board', fileOf(s.data, 'Plan')) };
+}
+
+test('<Edit id> changes a note\'s words, or renames a box, and links and bars follow the new name; nothing else changes', async (t) => {
+  const { writer, id, kept, places } = await editPlan(t);
+  const before = kept();
+  const w = await writer.submit({ script: `<Canvas name="Board"><Edit id="${id('Todo')}">- [x] one\n- [ ] two &amp; more</Edit></Canvas>`, owner: 'small-model' });
+  assert.equal(w.status, 'written', JSON.stringify(w.result));
+  assert.equal(kept(), before.replace('- [ ] one\n- [ ] two', '- [x] one\n- [ ] two &amp; more'));
+  const build = id('Build'), todo = id('Todo');
+  assert.equal((await writer.submit({ script: `<Canvas name="Board"><Edit id="${build}" name="Building"/><Edit id="${todo}" name="To do"/></Canvas>`, owner: 'small-model' })).status, 'written');
+  const after = kept();
+  assert.match(after, new RegExp(`<Area id="${build}" name="Building">`));
+  assert.match(after, /<Link from="Building" to="Later"\/>/);
+  assert.match(after, /<ProgressBarLink>To do<\/ProgressBarLink>/);
+  assert.ok(places().includes('Plan (totem) > Building > To do (note)'));
+});
+
+test('<Remove id> takes a box with all inside it, and the links and bars aimed at what goes', async (t) => {
+  const { writer, id, kept, places } = await editPlan(t);
+  const later = id('Later');
+  assert.equal((await writer.submit({ script: `<Canvas name="Board"><Remove id="${id('Todo')}"/></Canvas>`, owner: 'claude' })).status, 'written');
+  const one = kept();
+  assert.doesNotMatch(one, /name="Todo"/);
+  assert.doesNotMatch(one, /ProgressBarLink/, 'the bar aimed at it went with it');
+  assert.match(one, /<Link from="Build" to="Later"\/>/, 'a link between boxes that stay, stays');
+  assert.equal((await writer.submit({ script: `<Canvas name="Board"><Remove id="${id('Build')}"/></Canvas>`, owner: 'claude' })).status, 'written');
+  const two = kept();
+  assert.doesNotMatch(two, /name="Build"|name="Done"|<Link/);
+  assert.match(two, new RegExp(`<Area id="${later}" name="Later">`), 'the box beside it keeps its id');
+  assert.ok(!places().some((p) => p.includes('Build')));
+});
+
+test('Edit and Remove refuse what they cannot do: words for an area, a drop\'s words, an id nowhere, a box another agent has locked', async (t) => {
+  const { writer, agent, id } = await editPlan(t);
+  const words = await writer.submit({ script: `<Canvas name="Board"><Edit id="${id('Build')}">words</Edit></Canvas>`, owner: 'claude' });
+  assert.match(words.result.message, /holds no words of its own/);
+  const nowhere = await writer.submit({ script: '<Canvas name="Board"><Remove id="bx-ffffffffff"/></Canvas>', owner: 'claude' });
+  assert.match(nowhere.result.message, /no box on Board has the id bx-ffffffffff/);
+  agent.lock('Board', { ids: [id('Later')], owner: 'agent-a' });
+  const held = await writer.submit({ script: `<Canvas name="Board"><Remove id="${id('Later')}"/></Canvas>`, owner: 'agent-b' });
+  assert.match(held.result.message, /being edited by agent-a/);
+});
+
+test('a whole totem sent back without a box is refused, naming it; with every id kept, or the box removed on purpose, it goes in', async (t) => {
+  const { writer, agent, id } = await editPlan(t);
+  const whole = agent.scripts('Board')[0].script;
+  const dropped = await writer.submit({ script: whole.replace(/<Area id="bx-[0-9a-f]{10}" name="Later"><Text id="bx-[0-9a-f]{10}">x<\/Text><\/Area>/, '').replace(/<Link from="Build" to="Later"\/>/, ''), owner: 'small-model' });
+  assert.equal(dropped.status, 'refused');
+  assert.match(dropped.result.message, /this would take 2 boxes off Plan: "Later" \(bx-[0-9a-f]{10}\), "a text in later"/);
+  assert.match(dropped.result.message, /send <Remove id="\.\.\."> instead/);
+  // Without ids at all, by their addresses, nothing is lost: it goes in.
+  assert.equal((await writer.submit({ script: whole.replace(/ id="bx-[0-9a-f]{10}"/g, '').replace('- [x] zero', '- [x] zero!'), owner: 'small-model' })).status, 'written');
+  assert.equal((await writer.submit({ script: `<Canvas name="Board"><Remove id="${id('Later')}"/></Canvas>`, owner: 'claude' })).status, 'written');
 });
 

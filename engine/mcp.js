@@ -165,7 +165,7 @@ async function call(name, a = {}) {
         const bits = [`saved ${f.modified.slice(0, 16).replace('T', ' ')} UTC`];
         if (f.open) bits.push('open in File Fabric now - scripts wait');
         if (f.rules) bits.push('the rules canvas - never write on it');
-        if (f.agent) bits.push('an agent canvas - drawn from its totem scripts; send whole <Totem> scripts, or <Add at> to add to one place (t-3425488a33)');
+        if (f.agent) bits.push('an agent canvas - drawn from its totem scripts; change one box with <Replace>, <Edit id> or <Remove id>, add with <Add at>, or send a whole <Totem> keeping every box id (t-3425488a33, t-6168aa7aed)');
         const h = f.history;
         if (h && h.on) bits.push(`history kept: ${plural(h.commits, 'commit')}${h.last ? `, last ${String(h.last.at || '').slice(0, 16).replace('T', ' ')} UTC by ${h.last.who}` : ''} - notex_history lists them, notex_read with when reads an earlier version`);
         else if (h && h.commits) bits.push(`history off, ${plural(h.commits, 'commit')} kept from before - notex_history lists them`);

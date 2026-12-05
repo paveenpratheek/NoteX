@@ -99,7 +99,9 @@ test('a drop the script no longer holds leaves the list, and RAGX is asked again
   const b = s.bronze.land({ text: 'two', canvas: 'Board' });
   await s.writer.submit({ script: `<Canvas name="Board"><Totem name="T"><Note name="A" drop="${a.id}"/><Note name="B" drop="${b.id}"/></Totem></Canvas>`, owner: 'claude' });
   await s.settle();
-  await s.writer.submit({ script: `<Canvas name="Board"><Totem name="T"><Note name="A" drop="${a.id}"/></Totem></Canvas>`, owner: 'claude' });
+  // Taken off on purpose, by its lasting id: a whole totem may not drop a box (t-a19b148b6b).
+  const noteB = /id="(bx-[0-9a-f]{10})" name="B"/.exec(s.writer.agent.scripts('Board')[0].script)[1];
+  assert.equal((await s.writer.submit({ script: `<Canvas name="Board"><Remove id="${noteB}"/></Canvas>`, owner: 'claude' })).status, 'written');
   await s.settle();
   assert.deepEqual(s.list().files.map((f) => f.drop.id), [a.id]);
   assert.equal(ragx.asked.length, 2);

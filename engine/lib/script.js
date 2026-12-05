@@ -40,7 +40,8 @@ export const LIMITS = { bytes: 200_000, depth: 12, items: 600, name: 120, text: 
 /* What each tag takes: its attributes (true = required), and whether it
  * holds text, other tags, or nothing. */
 const TAGS = {
-  Canvas: { attrs: { name: true }, holds: 'tags' },
+  // lock: on an agent canvas, the token of a lock held for an Edit or Remove (t-22b4611c80).
+  Canvas: { attrs: { name: true, lock: false }, holds: 'tags' },
   // lock: the token of the lock the writing agent holds on an agent canvas (t-22b4611c80).
   Add: { attrs: { canvas: true, at: true, lock: false }, holds: 'tags' },
   // One box on an agent canvas, sent back in place of the one read, by its id or address (t-95ba95f757).
@@ -463,7 +464,7 @@ export function parseScript(src) {
       const boxes = collectBoxes(totems[0]);
       checkWires(totems[0], boxes, { allowOutside: false });
       checkBars(totems[0], boxes, { allowOutside: false });
-      return { kind: 'totem', canvas: top.attrs.name, totem: totems[0], boxes, lock: totems[0].attrs.lock || null };
+      return { kind: 'totem', canvas: top.attrs.name, totem: totems[0], boxes, lock: totems[0].attrs.lock || top.attrs.lock || null };
     }
     const seen = new Map();
     for (const e of edits) {
@@ -471,7 +472,7 @@ export function parseScript(src) {
       seen.set(e.attrs.id, e);
       if (e.tag === 'Edit' && !e.text && e.attrs.name === undefined) throw new ScriptError('<Edit> changes nothing - give it new text, or name="..." to rename.', e.line, e.col);
     }
-    return { kind: 'edit', canvas: top.attrs.name, edits };
+    return { kind: 'edit', canvas: top.attrs.name, edits, lock: top.attrs.lock || null };
   }
   if (top.tag === 'Replace') {
     // One box, named by its id or its address - one of the two - and the base it was read at (t-95ba95f757).
