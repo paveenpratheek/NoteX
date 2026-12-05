@@ -572,6 +572,26 @@ export async function startServer({
       fabricDir(needWorkspace(), name);
       return json(200, { name, history: history.report(name), commits: historyHttp(() => history.log(name)) });
     }
+    /* Boxes an agent is editing on an agent canvas: locked, renewed and
+     * released, and listed for the pages to show (t-22b4611c80). */
+    if ((p = m('POST', /^\/api\/fabrics\/([^/]+)\/locks$/))) {
+      const name = decodeURIComponent(p[0]);
+      fabricDir(needWorkspace(), name);
+      const b = await readJson(req);
+      const owner = String(b.owner || '').trim();
+      if (!owner) throw new HttpError(400, 'bad-body', 'Say who is locking: owner.');
+      const ids = Array.isArray(b.ids) ? b.ids.map(String) : null;
+      return json(200, { name, ...(await writer.serial(() => agent.lock(name, { ids, at: b.at || null, owner, token: b.token || null }))) });
+    }
+    if ((p = m('DELETE', /^\/api\/fabrics\/([^/]+)\/locks\/(lk-[0-9a-f]{12})$/))) {
+      const name = decodeURIComponent(p[0]);
+      return json(200, { name, released: agent.unlock(name, p[1]) });
+    }
+    if ((p = m('GET', /^\/api\/fabrics\/([^/]+)\/locks$/))) {
+      const name = decodeURIComponent(p[0]);
+      // Who edits which boxes until when - never the tokens, which are the holders' own.
+      return json(200, { name, locks: agent.activeLocks(name).map((l) => ({ owner: l.owner, ids: [...l.ids], expires: new Date(l.expires).toISOString() })) });
+    }
     /* An agent canvas drawn again from its scripts, e.g. after a script file was mended by hand. */
     if ((p = m('POST', /^\/api\/fabrics\/([^/]+)\/render$/))) {
       const name = decodeURIComponent(p[0]);

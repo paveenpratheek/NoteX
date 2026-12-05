@@ -584,3 +584,84 @@ test('a <Replace> of another kind of box, another id, or on the user\'s own canv
   assert.match(mine.result.message, /<Replace> is for agent canvases/);
 });
 
+/* Box locks for agents (t-22b4611c80, t-16ba607b08, t-00700a6d74). */
+async function lockedPlan(t) {
+  const s = setup(t);
+  await s.writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note><Note name="Box 2">- [ ] two</Note></Area><Area name="Later"><Text>x</Text></Area>'), owner: 'claude' });
+  const kept = s.agent.read('Board', fileOf(s.data, 'Plan'));
+  const id = (name) => new RegExp(`id="(bx-[0-9a-f]{10})" name="${name}"`).exec(kept)[1];
+  const replace = (box, base, words, owner, lock = null) => s.writer.submit({ script: `<Replace canvas="Board" id="${box}" base="${base}"${lock ? ` lock="${lock}"` : ''}><Note name="${words[0]}">${words[1]}</Note></Replace>`, owner });
+  return { ...s, id, replace };
+}
+
+test('a lock: the holder gets its boxes, a token and an expiry; another agent\'s write to them is refused; the holder\'s write goes in and releases it', async (t) => {
+  const { agent, id, replace } = await lockedPlan(t);
+  const l = agent.lock('Board', { ids: [id('Box 1')], owner: 'agent-a' });
+  assert.match(l.token, /^lk-[0-9a-f]{12}$/);
+  assert.equal(l.boxes[0].id, id('Box 1'));
+  assert.match(l.boxes[0].text, /- \[ \] one/);
+  const other = await replace(id('Box 1'), l.boxes[0].base, ['Box 1', '- [ ] mine'], 'agent-b');
+  assert.equal(other.status, 'refused');
+  assert.match(other.result.message, /is being edited by agent-a until \d\d:\d\d:\d\d UTC/);
+  const mine = await replace(id('Box 1'), l.boxes[0].base, ['Box 1', '- [x] one'], 'agent-a', l.token);
+  assert.equal(mine.status, 'written', JSON.stringify(mine.result));
+  assert.equal(agent.activeLocks('Board').length, 0, 'the write released it');
+});
+
+test('a lock covers its box and what is inside it, not the boxes beside it; two locks never overlap', async (t) => {
+  const { agent, writer, id, replace } = await lockedPlan(t);
+  const build = agent.lock('Board', { at: 'Plan (totem) > Build', owner: 'agent-a' });
+  // Beside it: free.
+  const later = agent.section('Board', { id: id('Later') });
+  assert.equal((await writer.submit({ script: `<Replace canvas="Board" id="${id('Later')}" base="${later.base}"><Area name="Later"><Text>y</Text></Area></Replace>`, owner: 'agent-b' })).status, 'written');
+  assert.equal((await writer.submit({ script: '<Add canvas="Board" at="Plan (totem) > Later"><Text>z</Text></Add>', owner: 'agent-b' })).status, 'written');
+  // Inside it, or into it: refused.
+  const one = agent.section('Board', { id: id('Box 1') });
+  assert.equal((await replace(id('Box 1'), one.base, ['Box 1', 'x'], 'agent-b')).status, 'refused');
+  assert.equal((await writer.submit({ script: '<Add canvas="Board" at="Plan (totem) > Build"><Text>z</Text></Add>', owner: 'agent-b' })).status, 'refused');
+  // A lock on a box inside it, or on the totem as a whole, is refused.
+  assert.throws(() => agent.lock('Board', { ids: [id('Box 1')], owner: 'agent-b' }), /being edited by agent-a/);
+  const whole = await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] gone</Note></Area>'), owner: 'agent-b' });
+  assert.equal(whole.status, 'refused');
+  assert.match(whole.result.message, /being edited by agent-a/);
+  assert.ok(agent.unlock('Board', build.token));
+  assert.equal((await replace(id('Box 1'), one.base, ['Box 1', '- [x] one'], 'agent-b')).status, 'written');
+});
+
+test('a lock runs out after 5 minutes unless renewed, and a whole totem carrying its token goes in', async (t) => {
+  const { agent, writer, id, replace } = await lockedPlan(t);
+  let clock = Date.now();
+  agent.now = () => clock;
+  const l = agent.lock('Board', { ids: [id('Box 1'), id('Box 2')], owner: 'agent-a' });
+  assert.equal(l.boxes.length, 2, 'a set in one request');
+  clock += 4 * 60 * 1000;
+  const renewed = agent.lock('Board', { token: l.token, owner: 'agent-a' });
+  assert.equal(renewed.token, l.token);
+  assert.ok(renewed.expires > l.expires);
+  clock += 4 * 60 * 1000;
+  assert.equal(agent.activeLocks('Board').length, 1, 'still held: renewed');
+  // The holder's whole totem with its token: written, released, and the token never kept in the script.
+  const script = agent.scripts('Board')[0].script.replace('<Totem ', `<Totem lock="${l.token}" `).replace('- [ ] two', '- [x] two');
+  const w = await writer.submit({ script, owner: 'agent-a' });
+  assert.equal(w.status, 'written', JSON.stringify(w.result));
+  assert.doesNotMatch(agent.scripts('Board')[0].script, /lock=/);
+  assert.equal(agent.activeLocks('Board').length, 0);
+  // Taken again and left: after 5 minutes another agent goes ahead.
+  const again = agent.lock('Board', { ids: [id('Box 1')], owner: 'agent-a' });
+  clock += 5 * 60 * 1000 + 1;
+  const now = agent.section('Board', { id: id('Box 1') });
+  assert.equal((await replace(id('Box 1'), now.base, ['Box 1', '- [x] one'], 'agent-b')).status, 'written');
+  assert.throws(() => agent.lock('Board', { token: again.token, owner: 'agent-a' }), /not a lock running/);
+});
+
+test('locking a box in a totem kept before ids gives the totem its ids first; a bad token is refused', async (t) => {
+  const { writer, agent, data } = setup(t);
+  await writer.submit({ script: totem('Old', '<Area name="Build"><Note name="Box 1">- [ ] one</Note></Area>'), owner: 'claude' });
+  const file = path.join(data, 'agent-canvases', 'Board', fileOf(data, 'Old'));
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/ id="bx-[0-9a-f]{10}"/g, ''));
+  const l = agent.lock('Board', { at: 'Old (totem) > Build > Box 1', owner: 'agent-a' });
+  assert.match(l.boxes[0].id, /^bx-[0-9a-f]{10}$/);
+  assert.match(fs.readFileSync(file, 'utf8'), /<Area id="bx-[0-9a-f]{10}" name="Build">/);
+  assert.throws(() => parseScript(`<Replace canvas="Board" id="${l.boxes[0].id}" base="x" lock="key"><Note name="Box 1">x</Note></Replace>`), /is not a lock token/);
+});
+

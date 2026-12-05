@@ -174,3 +174,23 @@ test('an agent reads one box of an agent canvas with its base and sends it back 
   } finally { m.close(); }
 });
 
+test('an agent locks a box through notex_read, another agent is refused, and its own write releases it (t-22b4611c80)', async () => {
+  const a = session(), b = session();
+  try {
+    const text = (r) => r.content.map((c) => c.text).join('\n');
+    const locked = text(await a.tool('notex_read', { canvas: 'Plan', at: 'Steps (totem) > Now > One (note)', lock: true, as: 'agent-a' }));
+    const token = /token (lk-[0-9a-f]{12})/.exec(locked)[1];
+    const id = /(bx-[0-9a-f]{10}) in Steps/.exec(locked)[1];
+    const base = /base ([0-9a-f.]+) -->/.exec(locked)[1];
+    assert.match(locked, /Locked for agent-a until \d\d:\d\d:\d\d UTC/);
+    const listed = await (await fetch(`${s.url}/api/fabrics/Plan/locks`, { headers: { 'x-notex-token': s.token } })).json();
+    assert.deepEqual(listed.locks.map((l) => [l.owner, l.ids]), [['agent-a', [id]]]);
+    assert.doesNotMatch(JSON.stringify(listed), /lk-/, 'the token is the holder\'s own');
+    const refused = await b.tool('notex_write', { script: `<Replace canvas="Plan" id="${id}" base="${base}"><Note name="One">- [ ] b's</Note></Replace>`, as: 'agent-b' });
+    assert.match(text(refused), /being edited by agent-a/);
+    const done = await a.tool('notex_write', { script: `<Replace canvas="Plan" id="${id}" base="${base}" lock="${token}"><Note name="One">- [x] a's</Note></Replace>`, as: 'agent-a' });
+    assert.ok(!done.isError, text(done));
+    assert.match(text(await a.tool('notex_read', { canvas: 'Plan', unlock: token })), /was not running/);
+  } finally { a.close(); b.close(); }
+});
+

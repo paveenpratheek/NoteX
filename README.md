@@ -98,6 +98,7 @@ Later scripts can change the agent's own work:
 | `<Line>` | draws a line only, between two boxes of one totem |
 | `<ProgressBarLink>` | a progress bar, written inside the `<Area>` it sits in and holding a note's name: `<ProgressBarLink>Todo</ProgressBarLink>`. It shows how much of that note's `- [ ]` checklist is done. NoteX aims the bar at the note and links the box to the note when nothing joins them yet, so no line is drawn by hand. The note must be in the same totem; removing the bar takes that link with it |
 | `<Replace canvas id base>` | on an agent canvas, one box sent back changed in place of the one read: `notex_read` with `id` (or an `at` below the totem) gives the box exactly as stored and its `base`; NoteX refuses the write if that box changed since, else swaps it in with every other character as it was. Where the history is kept, an edit read at an older commit is a branch from that commit, merged into main, its name deleted |
+| `lock="lk-..."` on `<Replace>`, `<Add>`, `<Totem>` | on an agent canvas, the token of a lock the writing agent holds. `notex_read` with `lock: true` locks a box (or a set of ids) for 5 minutes and gives the token; another agent's write that would change a locked box - the box, anything inside it, or a box holding it - is refused naming who holds it and until when; boxes beside it stay free. The holder's write releases the lock; `renew` extends it, `unlock` lets it go. Locks are kept in memory, so a restart frees them; the base check stands behind every write |
 | `<Add>` / `<Edit>` / `<Remove>` | grow, reword or delete the agent's own items. On an agent canvas only `<Add at="Totem (totem) > place">` works: NoteX puts it into that totem's kept script, every other character as it was, and draws the whole totem |
 
 `notex_read` returns a canvas as the same script, with every item's id and every totem's owner. An agent reads it first, then writes.
@@ -152,7 +153,7 @@ Later scripts can change the agent's own work:
 | Tool | Purpose |
 |---|---|
 | `notex_canvases` | list canvases, with scripts waiting or done, and whether a canvas keeps its history (commits, last write) |
-| `notex_read` | a canvas, or one place on it, as a totem script with ids and owners; with `when`, an agent canvas's scripts as they stood then, from its history |
+| `notex_read` | a canvas, or one place on it, as a totem script with ids and owners; with `when`, an agent canvas's scripts as they stood then, from its history; on an agent canvas, `id` (or an `at` below the totem) gives one box with its base, and `lock`, `renew` and `unlock` hold boxes while an agent edits them |
 | `notex_history` | an agent canvas's history, newest first: when, who, and which totems were added, changed, renamed or deleted. Read-only: an agent brings a version back by sending it again with `notex_write`, a new commit |
 | `notex_write` | send a totem script; it is written now, or queued while the canvas is open |
 

@@ -188,6 +188,28 @@ export function boxIn(script, { id = null, at = null } = {}) {
   return { node: n, start: n.start, end, text: script.slice(n.start, end), id: n.attrs.id || null, totem: parsed.totem.attrs.name };
 }
 
+/* Every box with an id in a totem script, with its text - which holds
+ * everything inside it - for telling which boxes a write changes
+ * (t-22b4611c80). */
+export function boxTexts(script) {
+  const out = new Map();
+  if (script == null) return out;
+  let parsed;
+  try { parsed = parseScript(script); } catch (_) { return out; }
+  if (parsed.kind !== 'totem') return out;
+  for (const b of boxAddresses(parsed.totem)) {
+    const n = b.node;
+    if (n.attrs.id) out.set(n.attrs.id, script.slice(n.start, n.closeEnd ?? n.openEnd));
+  }
+  return out;
+}
+
+/* A lock is a lease of 5 minutes, renewed by asking again (t-16ba607b08). */
+export const LEASE_MS = 5 * 60 * 1000;
+export const LOCK_TOKEN = /^lk-[0-9a-f]{12}$/;
+const newLockToken = () => `lk-${crypto.randomBytes(6).toString('hex')}`;
+const utc = (ms) => `${new Date(ms).toISOString().slice(11, 19)} UTC`;
+
 /* A box's base: what it was when read - a hash of its text, and the
  * history's commit where one is kept (t-d6b70db1e8). */
 export const boxHash = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
@@ -265,6 +287,108 @@ export class AgentCanvases {
     this.root = path.join(dataDir, 'agent-canvases');
     this.onRendered = null; // told the canvas's name after each render
     this.history = null; // the canvases' history, where the user keeps one (t-732b681a32)
+    this.locks = new Map(); // token -> { canvas, owner, ids, expires }: boxes agents are editing, in memory only (t-22b4611c80, t-16ba607b08)
+  }
+
+  /* ---------------------------------------------------------------- locks */
+
+  /* The locks still running on a canvas; the rest are let go. */
+  activeLocks(canvas = null) {
+    const now = this.now();
+    for (const [token, l] of this.locks) if (l.expires <= now) this.locks.delete(token);
+    return [...this.locks.entries()].filter(([, l]) => !canvas || l.canvas === canvas).map(([token, l]) => ({ token, ...l }));
+  }
+
+  /* What a box is inside, and what is inside it, by id - across the canvas. */
+  boxFamily(canvas) {
+    const up = new Map();
+    for (const t of this.layout(canvas).totems) {
+      const text = this.read(canvas, t.file);
+      if (text == null) continue;
+      let parsed;
+      try { parsed = parseScript(text); } catch (_) { continue; }
+      if (parsed.kind !== 'totem') continue;
+      const visit = (node, chain) => {
+        for (const c of node.children || []) {
+          const id = BOX_ID_TAGS.has(c.tag) ? c.attrs.id : null;
+          if (id) up.set(id, chain);
+          visit(c, id ? [...chain, id] : chain);
+        }
+      };
+      visit(parsed.totem, []);
+    }
+    const reach = (id) => {
+      const out = new Set([id, ...(up.get(id) || [])]);
+      for (const [other, chain] of up) if (chain.includes(id)) out.add(other);
+      return out;
+    };
+    return { known: (id) => up.has(id), reach };
+  }
+
+  /* A totem's boxes given their lasting ids, saved by NoteX, when its
+   * script has none yet - so they can be locked now (t-00700a6d74). */
+  ensureIds(canvas, totemName) {
+    const t = this.layout(canvas).totems.find((x) => norm(x.name) === norm(totemName));
+    if (!t) return false;
+    const kept = this.read(canvas, t.file);
+    if (kept == null) return false;
+    const withIds = withBoxIds(kept, kept);
+    if (withIds === kept) return false;
+    const r = this.render(canvas, { override: { name: t.name, id: t.id, script: withIds, owner: 'NoteX' } });
+    return r !== null;
+  }
+
+  /* Lock boxes for one agent: by ids, or one box by an address; or renew
+   * a lock it holds by its token. A box can be locked only when neither it,
+   * anything inside it, nor a box holding it is another agent's to edit
+   * (t-22b4611c80). The boxes come back as their scripts hold them. */
+  lock(canvas, { ids = null, at = null, owner, token = null } = {}) {
+    if (!isAgentCanvas(this.writer.canvasDir(canvas))) throw new Refusal(`${canvas} is not an agent canvas - locks are for boxes on agent canvases.`);
+    const live = this.activeLocks(canvas);
+    let want = Array.isArray(ids) ? ids.filter(Boolean) : [];
+    if (token) {
+      const mine = live.find((l) => l.token === token);
+      if (!mine) throw new Refusal(`${token} is not a lock running on ${canvas} - it ran out or was released. Lock the boxes again.`);
+      want = [...mine.ids];
+    } else if (!want.length && at) {
+      let b = this.section(canvas, { at });
+      if (!b.id && this.ensureIds(canvas, b.totemName)) b = this.section(canvas, { at });
+      if (!b.id) throw new Refusal(`"${at}" has no lasting id yet.`);
+      want = [b.id];
+    }
+    if (!want.length) throw new Refusal('name the boxes to lock, by id or by an address below the totem.');
+    const boxes = want.map((id) => this.section(canvas, { id }));
+    const family = this.boxFamily(canvas);
+    const reach = new Set(want.flatMap((id) => [...family.reach(id)]));
+    for (const l of live) {
+      if (l.token === token) continue;
+      const clash = [...l.ids].find((id) => reach.has(id));
+      if (clash) throw new Refusal(`box ${clash} on ${canvas} is being edited by ${l.owner} until ${utc(l.expires)} - lock it after that, or lock another box.`);
+    }
+    const expires = this.now() + LEASE_MS;
+    const t = token || newLockToken();
+    this.locks.set(t, { canvas, owner, ids: new Set(want), expires });
+    return { token: t, expires, boxes: boxes.map((b) => ({ id: b.id, totem: b.totemName, text: b.text, base: b.base })) };
+  }
+
+  unlock(canvas, token) {
+    const l = this.locks.get(token);
+    if (!l || l.canvas !== canvas) return false;
+    this.locks.delete(token);
+    return true;
+  }
+
+  /* A write that would change a box another agent has locked, or null:
+   * the boxes whose text - with everything inside it - differs between the
+   * kept script and the one about to be kept (t-22b4611c80). */
+  lockClash(canvas, kept, next, token) {
+    const live = this.activeLocks(canvas).filter((l) => l.token !== token);
+    if (!live.length || kept == null) return null;
+    const was = boxTexts(kept), now = boxTexts(next);
+    for (const l of live) {
+      for (const id of l.ids) if (was.has(id) && was.get(id) !== now.get(id)) return { id, ...l };
+    }
+    return null;
   }
 
   /* Every drop on the canvas now, with its address. */
@@ -759,7 +883,15 @@ export class AgentCanvases {
       } else {
         override = { name: parsed.totem.attrs.name, id: parsed.totem.attrs.id || null, script: entry.script, owner: entry.owner };
       }
+      // Another agent's lock on a box this write changes refuses it (t-22b4611c80).
+      const token = parsed.lock || null;
+      if (parsed.kind === 'totem') override.script = override.script.replace(/(<Totem\b(?:[^>"]|"[^"]*")*?)\s+lock="[^"]*"/, '$1');
+      const keptT = this.layout(entry.canvas).totems.find((x) => (override.id ? x.id === override.id : norm(x.name) === norm(override.name)));
+      const kept = keptT ? this.read(entry.canvas, keptT.file) : null;
+      const clash = kept != null ? this.lockClash(entry.canvas, kept, withBoxIds(withId(override.script, keptT.id), kept), token) : null;
+      if (clash) throw new Refusal(`box ${clash.id} is being edited by ${clash.owner} until ${utc(clash.expires)} - read it again after that, or work on another box.`);
       const r = this.render(entry.canvas, { override, branch });
+      if (r !== null && token) this.unlock(entry.canvas, token); // the holder's write releases its lock
       if (r === null) return false;
       return finish('written', r);
     } catch (e) {

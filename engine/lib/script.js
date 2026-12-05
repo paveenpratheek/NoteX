@@ -41,15 +41,16 @@ export const LIMITS = { bytes: 200_000, depth: 12, items: 600, name: 120, text: 
  * holds text, other tags, or nothing. */
 const TAGS = {
   Canvas: { attrs: { name: true }, holds: 'tags' },
-  Add: { attrs: { canvas: true, at: true }, holds: 'tags' },
+  // lock: the token of the lock the writing agent holds on an agent canvas (t-22b4611c80).
+  Add: { attrs: { canvas: true, at: true, lock: false }, holds: 'tags' },
   // One box on an agent canvas, sent back in place of the one read, by its id or address (t-95ba95f757).
-  Replace: { attrs: { canvas: true, id: false, at: false, base: true }, holds: 'tags' },
+  Replace: { attrs: { canvas: true, id: false, at: false, base: true, lock: false }, holds: 'tags' },
   Edit: { attrs: { id: true, name: false }, holds: 'text' },
   // Takes an agent's own item off the canvas, with what is inside it (t-1ca15af044, t-5d426facf3).
   Remove: { attrs: { id: true }, holds: 'nothing' },
   // id: an agent canvas's lasting id for the totem, which a script keeps to replace it (t-8464839f1d).
   // plan: the build plan this totem belongs to, so several totems count as one (t-dc90da5012).
-  Totem: { attrs: { name: true, id: false, plan: false }, holds: 'tags' },
+  Totem: { attrs: { name: true, id: false, plan: false, lock: false }, holds: 'tags' },
   // One level under a totem: a book's chapters, a game's cars (t-64e1acbf09).
   // id on SubTotem, Area, Note, Text and ScrollBox: an agent canvas's lasting box id, bx-... (t-992fe0054e).
   SubTotem: { attrs: { name: true, id: false }, holds: 'tags' },
@@ -276,6 +277,7 @@ function build(tokens) {
         if (attrs[k].length > LIMITS.name) throw new ScriptError(`${k} is longer than ${LIMITS.name} characters.`, t.line, t.col);
       }
     }
+    if (attrs.lock !== undefined && !/^lk-[0-9a-f]{12}$/.test(attrs.lock)) throw new ScriptError(`lock="${attrs.lock}" is not a lock token - they look like lk-0123456789ab, as notex_read gives them.`, t.line, t.col);
     if (attrs.plan !== undefined && !attrs.plan) throw new ScriptError(`<${tag} plan=""> names no plan - give the plan's name, e.g. plan="AutomatU", or leave plan out.`, t.line, t.col);
     if (++count > LIMITS.items) throw new ScriptError(`a script holds at most ${LIMITS.items} tags - split it into several.`, t.line, t.col);
     const node = { tag, attrs, children: [], parts: [], line: t.line, col: t.col, start: t.start, openEnd: t.end, selfClose: t.selfClose };
@@ -461,7 +463,7 @@ export function parseScript(src) {
       const boxes = collectBoxes(totems[0]);
       checkWires(totems[0], boxes, { allowOutside: false });
       checkBars(totems[0], boxes, { allowOutside: false });
-      return { kind: 'totem', canvas: top.attrs.name, totem: totems[0], boxes };
+      return { kind: 'totem', canvas: top.attrs.name, totem: totems[0], boxes, lock: totems[0].attrs.lock || null };
     }
     const seen = new Map();
     for (const e of edits) {
@@ -478,13 +480,13 @@ export function parseScript(src) {
     const boxes = collectBoxes(top);
     checkWires(top, boxes, { allowOutside: true });
     checkBars(top, boxes, { allowOutside: true });
-    return { kind: 'replace', canvas: top.attrs.canvas, id: top.attrs.id || null, at: top.attrs.at || null, base: top.attrs.base, node: top.children[0], boxes };
+    return { kind: 'replace', canvas: top.attrs.canvas, id: top.attrs.id || null, at: top.attrs.at || null, base: top.attrs.base, node: top.children[0], boxes, lock: top.attrs.lock || null };
   }
   if (!top.children.length) throw new ScriptError('<Add> holds nothing to add.', top.line, top.col);
   const boxes = collectBoxes(top);
   checkWires(top, boxes, { allowOutside: true });
   checkBars(top, boxes, { allowOutside: true });
-  return { kind: 'add', canvas: top.attrs.canvas, at: top.attrs.at, node: top, boxes };
+  return { kind: 'add', canvas: top.attrs.canvas, at: top.attrs.at, node: top, boxes, lock: top.attrs.lock || null };
 }
 
 /* Text made safe to sit in a script: what a read-out writes. */
