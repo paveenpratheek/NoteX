@@ -474,6 +474,19 @@ export async function startServer({
         return json(200, { name, at, when, agent: true, script: [head, ...all.map((s) => s.script.trim())].join('\n\n'), commit: then ? then.commit : null, written: then ? then.at : null, by: then ? then.who : null });
       }
       if (isAgentCanvas(fdir)) {
+        /* One box, by its id or an address below its totem, exactly as its
+         * totem's script holds it, with its base (t-d6b70db1e8). */
+        const boxId = url.searchParams.get('id');
+        if (boxId || (at && at.split('>').slice(1).some((s) => s.trim()))) {
+          let b;
+          try { b = agent.section(name, { id: boxId || null, at: boxId ? null : at }); } catch (e) {
+            if (e instanceof Refusal) throw new HttpError(404, 'no-place', e.message);
+            throw e;
+          }
+          const names = b.id ? `id="${b.id}"` : `at="${at}"`;
+          const head = `<!-- One box of ${b.totemName} on ${name}, as its script holds it. Its base is ${b.base}: to change it, send <Replace canvas="${name}" ${names} base="${b.base}"> holding this box changed - the same kind of box. -->`;
+          return json(200, { name, at, id: b.id, agent: true, totem: b.totemName, base: b.base, script: `${head}\n${b.text}` });
+        }
         // An agent canvas is its scripts: they are what an agent reads and sends back changed (t-c42859ce48).
         const want = at ? at.split('>')[0].replace(/\(totem\)/i, '').trim().toLowerCase() : null;
         const all = agent.scripts(name).filter((s) => s.script && (!want || s.name.toLowerCase() === want));

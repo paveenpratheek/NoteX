@@ -161,7 +161,8 @@ export class Writer {
     const entry = {
       id: crypto.randomBytes(5).toString('hex'), canvas: parsed.canvas, owner: who, kind: parsed.kind,
       // On an agent canvas a totem script replaces the totem of its name, or starts it (t-c42859ce48).
-      what: parsed.kind === 'totem' ? `${isAgentCanvas(this.canvasDir(parsed.canvas)) ? 'totem' : 'new totem'} ${parsed.totem.attrs.name}` : parsed.kind === 'add' ? `add to ${parsed.at}` : changesOf(parsed.edits),
+      what: parsed.kind === 'totem' ? `${isAgentCanvas(this.canvasDir(parsed.canvas)) ? 'totem' : 'new totem'} ${parsed.totem.attrs.name}` : parsed.kind === 'add' ? `add to ${parsed.at}`
+        : parsed.kind === 'replace' ? `replace ${parsed.id || parsed.at}` : changesOf(parsed.edits),
       script, at: new Date(this.now()).toISOString(), status: 'waiting', result: null,
     };
     this.data.entries.push(entry);
@@ -211,6 +212,8 @@ export class Writer {
     // A canvas assigned to the agent is drawn from its scripts, not written item by item (t-c42859ce48).
     if (this.agent && isAgentCanvas(dir)) return this.agent.apply(entry);
     const parsed = parseScript(entry.script);
+    // One box replaced whole is for agent canvases, whose scripts are kept (t-95ba95f757).
+    if (parsed.kind === 'replace') return this.finish(entry, 'refused', { message: `<Replace> is for agent canvases - ${entry.canvas} is not one. Here change a box's words with <Edit id>, or add to it with <Add at>.` });
     if (!fs.existsSync(path.join(dir, 'fabric.json'))) {
       if (parsed.kind !== 'totem') return this.finish(entry, 'refused', { message: `There is no canvas called ${entry.canvas} in File Fabric's workspace.` });
       // A new canvas: a folder with an empty fabric.json and sources/, as File Fabric makes one.

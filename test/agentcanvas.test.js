@@ -515,3 +515,72 @@ test('withBoxIds leaves a script with every id as it was, and changes nothing bu
   assert.equal((out.match(/ id="bx-/g) || []).length, 2);
 });
 
+/* One box read and replaced on an agent canvas (t-d6b70db1e8, t-95ba95f757). */
+test('<Replace> is read: one box, by id or at, with a base; refused without one, or holding two', () => {
+  const p = parseScript('<Replace canvas="B" id="bx-0000000001" base="abc"><Note name="N">x</Note></Replace>');
+  assert.equal(p.kind, 'replace');
+  assert.equal(p.id, 'bx-0000000001');
+  assert.equal(p.node.tag, 'Note');
+  assert.equal(parseScript('<Replace canvas="B" at="T (totem) > A" base="abc"><Area name="A"><Text>x</Text></Area></Replace>').at, 'T (totem) > A');
+  assert.throws(() => parseScript('<Replace canvas="B" id="bx-0000000001"><Note name="N">x</Note></Replace>'), /needs base/);
+  assert.throws(() => parseScript('<Replace canvas="B" base="a"><Note name="N">x</Note></Replace>'), /by id="bx-\.\.\." or by at=/);
+  assert.throws(() => parseScript('<Replace canvas="B" id="bx-0000000001" base="a"><Note name="N">x</Note><Note name="M">y</Note></Replace>'), /exactly one box/);
+});
+
+test('an agent reads one box with its base and sends it back changed: only that box changes, and it keeps its id', async (t) => {
+  const { writer, agent, data, places } = setup(t);
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note><Note name="Box 2">- [ ] two</Note></Area><Area name="Later"><Text>x</Text></Area>'), owner: 'claude' });
+  const before = agent.read('Board', fileOf(data, 'Plan'));
+  const id = /<Note id="(bx-[0-9a-f]{10})" name="Box 1">/.exec(before)[1];
+  const byId = agent.section('Board', { id });
+  assert.equal(byId.text, `<Note id="${id}" name="Box 1">- [ ] one</Note>`);
+  assert.equal(byId.base, byId.hash);
+  assert.deepEqual(agent.section('Board', { at: 'Plan (totem) > Build > Box 1 (note)' }).text, byId.text);
+  assert.throws(() => agent.section('Board', { id: 'bx-ffffffffff' }), /no box on Board has the id/);
+
+  const r = await writer.submit({ script: `<Replace canvas="Board" id="${id}" base="${byId.base}"><Note name="Box 1">- [x] one\n- [ ] one more</Note></Replace>`, owner: 'small-model' });
+  assert.equal(r.status, 'written', JSON.stringify(r.result));
+  const after = agent.read('Board', fileOf(data, 'Plan'));
+  assert.equal(after, before.replace(byId.text, `<Note id="${id}" name="Box 1">- [x] one\n- [ ] one more</Note>`));
+  assert.ok(places().includes('Plan (totem) > Build > Box 1 (note)'));
+  // A box inside the replacement that is new gets an id of its own.
+  const build = agent.section('Board', { at: 'Plan (totem) > Build' });
+  const r2 = await writer.submit({ script: `<Replace canvas="Board" at="Plan (totem) > Build" base="${build.base}">${build.text.replace('</Area>', '<Note name="Box 3">- [ ] three</Note></Area>')}</Replace>`, owner: 'small-model' });
+  assert.equal(r2.status, 'written', JSON.stringify(r2.result));
+  assert.match(agent.read('Board', fileOf(data, 'Plan')), /<Note id="bx-[0-9a-f]{10}" name="Box 3">/);
+});
+
+test('a <Replace> whose box changed since the read is refused with the box as it is now; a change to another box does not stop it', async (t) => {
+  const { writer, agent, data } = setup(t);
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note><Note name="Box 2">- [ ] two</Note></Area>'), owner: 'claude' });
+  const kept = agent.read('Board', fileOf(data, 'Plan'));
+  const [one, two] = [...kept.matchAll(/<Note id="(bx-[0-9a-f]{10})"/g)].map((m) => m[1]);
+  const a = agent.section('Board', { id: one });
+  const b = agent.section('Board', { id: two });
+  // Agent B changes Box 2 meanwhile: agent A's Box 1 still goes in.
+  assert.equal((await writer.submit({ script: `<Replace canvas="Board" id="${two}" base="${b.base}"><Note name="Box 2">- [x] two</Note></Replace>`, owner: 'agent-b' })).status, 'written');
+  assert.equal((await writer.submit({ script: `<Replace canvas="Board" id="${one}" base="${a.base}"><Note name="Box 1">- [x] one</Note></Replace>`, owner: 'agent-a' })).status, 'written');
+  const both = agent.read('Board', fileOf(data, 'Plan'));
+  assert.match(both, /- \[x\] one/);
+  assert.match(both, /- \[x\] two/);
+  // Agent C read Box 1 before A changed it: refused, and told what it is now.
+  const late = await writer.submit({ script: `<Replace canvas="Board" id="${one}" base="${a.base}"><Note name="Box 1">- [ ] undo it</Note></Replace>`, owner: 'agent-c' });
+  assert.equal(late.status, 'refused');
+  assert.match(late.result.message, /changed since you read it/);
+  assert.match(late.result.message, /- \[x\] one/);
+  assert.equal(agent.read('Board', fileOf(data, 'Plan')), both);
+});
+
+test('a <Replace> of another kind of box, another id, or on the user\'s own canvas is refused', async (t) => {
+  const { writer, agent } = setup(t);
+  await writer.submit({ script: totem('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note></Area>'), owner: 'claude' });
+  const n = agent.section('Board', { at: 'Plan (totem) > Build > Box 1' });
+  const kind = await writer.submit({ script: `<Replace canvas="Board" id="${n.id}" base="${n.base}"><Area name="Box 1"><Text>x</Text></Area></Replace>`, owner: 'claude' });
+  assert.match(kind.result.message, /holds a <Area>, but the box it replaces is a <Note>/);
+  const other = await writer.submit({ script: `<Replace canvas="Board" id="${n.id}" base="${n.base}"><Note id="bx-00000000ff" name="Box 1">x</Note></Replace>`, owner: 'claude' });
+  assert.match(other.result.message, /carries id bx-00000000ff, but it replaces/);
+  const mine = await writer.submit({ script: '<Replace canvas="Notes" at="X (totem) > Y" base="abc"><Note name="Y">x</Note></Replace>', owner: 'claude' });
+  assert.equal(mine.status, 'refused');
+  assert.match(mine.result.message, /<Replace> is for agent canvases/);
+});
+

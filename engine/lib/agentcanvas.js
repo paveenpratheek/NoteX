@@ -166,6 +166,32 @@ export function withBoxIds(text, previous = null) {
   return out;
 }
 
+/* One box in a totem script, by its bx- id or by its address below the
+ * totem, with its exact text in the script (t-d6b70db1e8). null when
+ * nothing fits; { many } when an address fits more than one. */
+const unlabelled = (key) => key.split(' > ').map((s) => norm(unlabel(s))).join(' > ');
+export function boxIn(script, { id = null, at = null } = {}) {
+  const parsed = parseScript(script);
+  if (parsed.kind !== 'totem') return null;
+  const boxes = boxAddresses(parsed.totem);
+  let hit;
+  if (id) hit = boxes.find((b) => b.node.attrs.id === id);
+  else {
+    const want = String(at).split('>').slice(1).map((s) => norm(unlabel(s))).filter(Boolean).join(' > ');
+    const fits = boxes.filter((b) => unlabelled(b.key) === want);
+    if (fits.length > 1) return { many: fits.length };
+    hit = fits[0];
+  }
+  if (!hit) return null;
+  const n = hit.node;
+  const end = n.closeEnd ?? n.openEnd;
+  return { node: n, start: n.start, end, text: script.slice(n.start, end), id: n.attrs.id || null, totem: parsed.totem.attrs.name };
+}
+
+/* A box's base: what it was when read - a hash of its text, and the
+ * history's commit where one is kept (t-d6b70db1e8). */
+export const boxHash = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
+
 /* Where a script puts each drop it names, as NoteX addresses places: a
  * note's own address, or the box holding a text or file (t-b404914d8f). */
 const LABEL = { Note: ' (note)', ScrollBox: ' (scroll box)' };
@@ -381,6 +407,29 @@ export class AgentCanvases {
     return replaySteps({ dir: this.dir(canvas), layout: this.layout(canvas).totems, activity, assignedAt: assignedAt || (first && first.at) || null });
   }
 
+  /* One box of an agent canvas as its totem's script holds it, with its
+   * base, for an agent to read before it sends <Replace> (t-d6b70db1e8). */
+  section(canvas, { id = null, at = null } = {}) {
+    const totems = this.layout(canvas).totems;
+    const look = (t) => { const text = this.read(canvas, t.file); return text == null ? null : { t, text }; };
+    let pool;
+    if (id) pool = totems.map(look).filter((x) => x && x.text.includes(`id="${id}"`));
+    else {
+      const name = unlabel(String(at).split('>')[0]);
+      pool = totems.filter((t) => norm(t.name) === norm(name)).map(look).filter(Boolean);
+      if (!pool.length) throw new Refusal(`${canvas} has no totem "${name}".`);
+    }
+    for (const { t, text } of pool) {
+      const b = boxIn(text, { id, at });
+      if (b && b.many) throw new Refusal(`"${at}" fits ${b.many} boxes in ${t.name} - name the box by its id instead.`);
+      if (!b) continue;
+      const commit = this.history && this.history.on(canvas) ? this.history.head(canvas) : null;
+      const hash = boxHash(b.text);
+      return { ...b, totemName: t.name, totemId: t.id, file: t.file, hash, base: commit ? `${hash}.${commit.slice(0, 12)}` : hash };
+    }
+    throw new Refusal(id ? `no box on ${canvas} has the id ${id}.` : `"${at}" names no box in ${canvas}.`);
+  }
+
   /* Every totem's script now, in the order they are drawn, with its id on
    * <Totem> for an agent to keep when it sends the script back. */
   scripts(canvas) {
@@ -594,7 +643,7 @@ export class AgentCanvases {
    * (backup, temp file, read-back); with override (one totem) or overrides
    * (several), new scripts kept only if the whole canvas draws with all of
    * them. null when the canvas changed under the write - try again. */
-  render(canvas, { override = null, overrides = null, remove = [] } = {}) {
+  render(canvas, { override = null, overrides = null, remove = [], branch = null } = {}) {
     const fabricDir = this.writer.canvasDir(canvas);
     if (!isAgentCanvas(fabricDir)) throw new Refusal(`${canvas} is not assigned to the agent - the user assigns it in CanvasX.`);
     const tried = overrides || (override ? [override] : []);
@@ -641,7 +690,7 @@ export class AgentCanvases {
      * is said, never a failed write (t-b3d20f5afa, t-6281cf4449). */
     if (this.history && this.history.on(canvas)) {
       const who = [...new Set(tried.map((o) => o.owner).filter(Boolean))].join(', ') || (remove.length ? 'NoteX agent' : 'NoteX');
-      try { this.history.commit(canvas, this.snapshot(canvas), { who, at: when }); } catch (e) { this.log(`Keeping ${canvas}'s history failed: ${e.message}`); }
+      try { this.history.commit(canvas, this.snapshot(canvas), { who, at: when, branch }); } catch (e) { this.log(`Keeping ${canvas}'s history failed: ${e.message}`); }
     }
     for (const id of new Set(built.placed)) {
       try { if (this.bronze.get(id).status !== 'placed') this.bronze.mark(id, 'placed'); } catch (_) { /* forgotten meanwhile */ }
@@ -673,8 +722,33 @@ export class AgentCanvases {
       return finish('refused', { message: `${entry.canvas} is an agent canvas, drawn from whole totem scripts - <Edit> and <Remove> cannot change it. Send the whole <Totem> script with your change, or <Add at="Totem (totem) > place"> to add to a place.` });
     }
     try {
-      let override;
-      if (parsed.kind === 'add') {
+      let override, branch = null;
+      if (parsed.kind === 'replace') {
+        // One box sent back in place of the one read, if it has not changed since (t-95ba95f757).
+        const found = this.section(entry.canvas, { id: parsed.id, at: parsed.at });
+        const [hash, commit] = String(parsed.base).split('.');
+        if (hash !== found.hash) {
+          throw new Refusal(`the box ${found.id || parsed.at} in ${found.totemName} changed since you read it (base ${parsed.base}). Here it is now, with its base ${found.base} - make your change on it and send <Replace> again:\n${found.text}`);
+        }
+        if (parsed.node.tag !== found.node.tag) throw new Refusal(`<Replace> holds a <${parsed.node.tag}>, but the box it replaces is a <${found.node.tag}> - send the same kind of box.`);
+        if (parsed.node.attrs.id && found.id && parsed.node.attrs.id !== found.id) throw new Refusal(`the box inside <Replace> carries id ${parsed.node.attrs.id}, but it replaces ${found.id} - keep its own id, or leave it out.`);
+        let box = entry.script.slice(parsed.node.start, parsed.node.closeEnd ?? parsed.node.openEnd);
+        const after = 1 + parsed.node.tag.length;
+        if (found.id && !parsed.node.attrs.id) box = `${box.slice(0, after)} id="${found.id}"${box.slice(after)}`;
+        const kept = this.read(entry.canvas, found.file);
+        const merged = `${kept.slice(0, found.start)}${box}${kept.slice(found.end)}`;
+        try { parseScript(merged); } catch (e) {
+          if (e instanceof ScriptError) throw new Refusal(`with the box put into ${found.totemName}'s script${e.line ? ` (line ${e.line} there)` : ''}: ${e.message}`);
+          throw e;
+        }
+        override = { name: found.totemName, id: found.totemId, script: merged, owner: entry.owner };
+        // Read at an older commit: kept in the history as a branch from it, merged (t-1054ebb165).
+        if (commit && this.history && this.history.on(entry.canvas)) {
+          const then = this.history.fileAt(entry.canvas, commit, found.file);
+          const was = then != null ? (() => { try { return boxIn(then, { id: found.id, at: found.id ? null : parsed.at }); } catch (_) { return null; } })() : null;
+          if (was && !was.many) branch = { from: commit, file: found.file, script: `${then.slice(0, was.start)}${box}${then.slice(was.end)}`, label: `${found.totemName} > ${found.id || parsed.at}` };
+        }
+      } else if (parsed.kind === 'add') {
         // Put into the totem's kept script, then drawn as that whole script (t-3425488a33).
         const name = unlabel(parsed.at.split('>')[0]);
         const t = this.layout(entry.canvas).totems.find((x) => norm(x.name) === norm(name));
@@ -685,7 +759,7 @@ export class AgentCanvases {
       } else {
         override = { name: parsed.totem.attrs.name, id: parsed.totem.attrs.id || null, script: entry.script, owner: entry.owner };
       }
-      const r = this.render(entry.canvas, { override });
+      const r = this.render(entry.canvas, { override, branch });
       if (r === null) return false;
       return finish('written', r);
     } catch (e) {

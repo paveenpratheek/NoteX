@@ -59,6 +59,8 @@ export const FORMAT = [
   'Keep the id="tm-..." on its <Totem> tag: a script with that id replaces that totem, so changing its name renames it. A new totem has no id; NoteX gives it one.',
   // Every box's lasting id on an agent canvas (t-992fe0054e).
   'On an agent canvas every box, note, text, scroll box and sub-totem carries id="bx-..." too: keep each on its tag when you send a totem back, so a box stays the same box even renamed. A new box has none; NoteX gives it one. A bx- id goes only on an agent canvas.',
+  // One box read and sent back changed (t-d6b70db1e8, t-95ba95f757).
+  'To change one box on an agent canvas, read just that box - notex_read with id="bx-..." or an at below the totem - and send it back changed in <Replace canvas="..." id="bx-..." base="..."><Note name="...">...</Note></Replace>, with the base the read gave and the same kind of box. Only that box changes. If it changed since you read it, the write is refused with the box as it is now: make your change on that and send it again.',
   // Several totems as one build plan, for AutomatU (t-dc90da5012).
   '<Totem name="..." plan="AutomatU"> says the totem belongs to that build plan: AutomatU counts every totem with one plan name as one plan. Keep a plan label on a totem you send back. Add, change or remove one only when the user asks; it names a plan, never just "build".',
   'Something the user dropped in NoteX\'s Inbox is placed by its drop id: <Note name="..." drop="d-..."/> or <Text drop="d-..."/> for typed text and Markdown, <File drop="d-..."/> for a PDF, Word file or image - only on the agent canvas the user chose for that drop.',

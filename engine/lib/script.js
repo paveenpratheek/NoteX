@@ -42,6 +42,8 @@ export const LIMITS = { bytes: 200_000, depth: 12, items: 600, name: 120, text: 
 const TAGS = {
   Canvas: { attrs: { name: true }, holds: 'tags' },
   Add: { attrs: { canvas: true, at: true }, holds: 'tags' },
+  // One box on an agent canvas, sent back in place of the one read, by its id or address (t-95ba95f757).
+  Replace: { attrs: { canvas: true, id: false, at: false, base: true }, holds: 'tags' },
   Edit: { attrs: { id: true, name: false }, holds: 'text' },
   // Takes an agent's own item off the canvas, with what is inside it (t-1ca15af044, t-5d426facf3).
   Remove: { attrs: { id: true }, holds: 'nothing' },
@@ -93,7 +95,8 @@ const WIRES = ['Line', 'Link'];
 // A bar finds its notes from the box it sits in, so it goes in a box (t-276c70f71d).
 const BAR = 'ProgressBarLink';
 const INSIDE = {
-  '': ['Canvas', 'Add'],
+  '': ['Canvas', 'Add', 'Replace'],
+  Replace: ['Area', 'Note', 'Text', 'ScrollBox', 'SubTotem'],
   Canvas: ['Totem', 'Edit', 'Remove'],
   Add: [...CONTENT, ...WIRES, BAR],
   Totem: [...CONTENT, ...WIRES, 'SubTotem'],
@@ -252,7 +255,7 @@ function build(tokens) {
       // An agent canvas's totem id (tm-...) is NoteX's own and goes back in, so a rename stays the same totem (t-8464839f1d).
       const totemId = name === 'id' && tag === 'Totem' && /^tm-[0-9a-f]{10}$/.test(a.value);
       // A box's lasting id on an agent canvas (bx-...) goes back in the same way (t-992fe0054e).
-      const boxId = name === 'id' && BOX_ID_TAGS.has(tag) && BOX_ID.test(a.value);
+      const boxId = name === 'id' && (BOX_ID_TAGS.has(tag) || tag === 'Replace') && BOX_ID.test(a.value);
       if ((name === 'id' && tag !== 'Edit' && tag !== 'Remove' && !totemId && !boxId) || name === 'owner') {
         // A read-out's ids and owners are never written back (t-bb0a5fdf1f).
         throw new ScriptError(`<${tag}> takes no ${name} - ids and owners come from NoteX. To change something already written, use <Edit id="..."> inside <Canvas>.`, t.line, t.col);
@@ -467,6 +470,15 @@ export function parseScript(src) {
       if (e.tag === 'Edit' && !e.text && e.attrs.name === undefined) throw new ScriptError('<Edit> changes nothing - give it new text, or name="..." to rename.', e.line, e.col);
     }
     return { kind: 'edit', canvas: top.attrs.name, edits };
+  }
+  if (top.tag === 'Replace') {
+    // One box, named by its id or its address - one of the two - and the base it was read at (t-95ba95f757).
+    if (top.children.length !== 1) throw new ScriptError('<Replace> holds exactly one box: the box you read, changed.', top.line, top.col);
+    if (!top.attrs.id === !top.attrs.at) throw new ScriptError('<Replace> names its box by id="bx-..." or by at="Totem (totem) > ...", one of the two.', top.line, top.col);
+    const boxes = collectBoxes(top);
+    checkWires(top, boxes, { allowOutside: true });
+    checkBars(top, boxes, { allowOutside: true });
+    return { kind: 'replace', canvas: top.attrs.canvas, id: top.attrs.id || null, at: top.attrs.at || null, base: top.attrs.base, node: top.children[0], boxes };
   }
   if (!top.children.length) throw new ScriptError('<Add> holds nothing to add.', top.line, top.col);
   const boxes = collectBoxes(top);

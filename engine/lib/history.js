@@ -78,8 +78,8 @@ export class History {
   /* git for the history, apart from the user's own git setup: no hooks
    * (GitX's among them), no templates, no signing, no line-ending
    * conversion, so a script comes back byte for byte (t-c20021da28). */
-  git(dir, args, { author = null, at = null, input = undefined, raw = false } = {}) {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  git(dir, args, { author = null, at = null, input = undefined, raw = false, env: extra = {} } = {}) {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', ...extra };
     if (author) {
       const date = `@${Math.floor(at / 1000)} +0000`;
       Object.assign(env, { GIT_AUTHOR_NAME: author, GIT_AUTHOR_EMAIL: EMAIL, GIT_AUTHOR_DATE: date, GIT_COMMITTER_NAME: 'NoteX', GIT_COMMITTER_EMAIL: EMAIL, GIT_COMMITTER_DATE: date });
@@ -126,9 +126,24 @@ export class History {
     });
   }
 
+  /* The commit the canvas's scripts stand at now, or null before the first. */
+  head(canvas) {
+    if (!this.exists(canvas)) return null;
+    try { return this.git(this.dir(canvas), ['rev-parse', 'HEAD']).trim(); } catch (_) { return null; }
+  }
+
+  /* One totem's script as a commit held it, or null. */
+  fileAt(canvas, commit, file) {
+    if (!this.exists(canvas) || !/^[0-9a-f]{7,40}$/.test(String(commit))) return null;
+    try { return this.git(this.dir(canvas), ['show', `${commit}:${file}`]); } catch (_) { return null; }
+  }
+
   /* One commit of the canvas's scripts as they are after a write: by who,
-   * at the write's time. Nothing when nothing changed. */
-  commit(canvas, totems, { who, at = this.now() } = {}) {
+   * at the write's time. Nothing when nothing changed. A branch - an edit
+   * read at an older commit (t-1054ebb165) - is recorded as a commit made
+   * at that commit with the edit in the scripts as they were then, merged
+   * into main with what NoteX drew; the branch's name goes at once. */
+  commit(canvas, totems, { who, at = this.now(), branch = null } = {}) {
     const dir = this.init(canvas);
     const snap = totems.filter((t) => t.script != null).map((t) => ({ name: t.name, file: t.file, owner: t.owner || null, script: t.script }));
     const before = this.current(canvas);
@@ -141,6 +156,32 @@ export class History {
     const iso = new Date(at).toISOString();
     const message = `${headline(author, c)}\n\nAt: ${iso}\nChange: ${JSON.stringify({ added: c.added, changed: c.changed, deleted: c.deleted, renamed: c.renamed })}\n`;
     this.git(dir, ['add', '-A']);
+    const head = this.head(canvas);
+    let from = null;
+    if (branch && head && branch.from && branch.file && branch.script != null) {
+      try { from = this.git(dir, ['rev-parse', '--verify', `${branch.from}^{commit}`]).trim(); } catch (_) { from = null; }
+    }
+    if (from && from !== head) {
+      // The branch: the scripts at the commit read, with the edit in them.
+      const index = path.join(dir, '.git', `notex-branch-${process.pid}.index`);
+      let tree;
+      try {
+        this.git(dir, ['read-tree', from], { env: { GIT_INDEX_FILE: index } });
+        const blob = this.git(dir, ['hash-object', '-w', '--stdin'], { input: branch.script }).trim();
+        this.git(dir, ['update-index', '--add', '--cacheinfo', `100644,${blob},${branch.file}`], { env: { GIT_INDEX_FILE: index } });
+        tree = this.git(dir, ['write-tree'], { env: { GIT_INDEX_FILE: index } }).trim();
+      } finally { fs.rmSync(index, { force: true }); }
+      const label = String(branch.label || branch.file).replace(/\n/g, ' ');
+      const side = this.git(dir, ['commit-tree', tree, '-p', from, '-F', '-'], { author, at, input: `${author} edited ${label}, from ${from.slice(0, 7)}\n\nAt: ${iso}\nBranch: ${label}\n` }).trim();
+      const ref = `refs/heads/notex/edit-${side.slice(0, 10)}`;
+      this.git(dir, ['update-ref', ref, side]);
+      // Merged into main with the result NoteX drew - its own box-level merge, never git's line merge.
+      const merged = this.git(dir, ['write-tree']).trim();
+      const commit = this.git(dir, ['commit-tree', merged, '-p', head, '-p', side, '-F', '-'], { author, at, input: `${message}Merged: ${label} from ${from.slice(0, 7)}\n` }).trim();
+      this.git(dir, ['update-ref', 'HEAD', commit]);
+      this.git(dir, ['update-ref', '-d', ref]);
+      return { at: iso, who: author, added: c.added, changed: c.changed, deleted: c.deleted, renamed: c.renamed, merged: { from: from.slice(0, 7), branch: side.slice(0, 7) } };
+    }
     this.git(dir, ['commit', '-q', '--allow-empty', '-F', '-'], { author, at, input: message });
     return { at: iso, who: author, added: c.added, changed: c.changed, deleted: c.deleted, renamed: c.renamed };
   }
@@ -151,7 +192,8 @@ export class History {
   log(canvas, limit = 0) {
     if (!this.exists(canvas)) return [];
     let out;
-    try { out = this.git(this.dir(canvas), ['log', '--format=%x1e%H%x1f%an%x1f%B', ...(limit ? [`-n${limit}`] : [])]); } catch (e) {
+    // The main line only: an edit's branch is told by its merge (t-1054ebb165).
+    try { out = this.git(this.dir(canvas), ['log', '--first-parent', '--format=%x1e%H%x1f%an%x1f%B', ...(limit ? [`-n${limit}`] : [])]); } catch (e) {
       if (/does not have any commits|bad default revision/i.test(e.message)) return [];
       throw e;
     }

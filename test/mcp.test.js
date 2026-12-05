@@ -157,3 +157,20 @@ test('an agent sees a canvas keeps its history, lists it, and reads an earlier v
   } finally { m.close(); }
 });
 
+test('an agent reads one box of an agent canvas with its base and sends it back with <Replace> (t-d6b70db1e8, t-95ba95f757)', async () => {
+  const m = session();
+  try {
+    const text = (r) => r.content.map((c) => c.text).join('\n');
+    const read = text(await m.tool('notex_read', { canvas: 'Plan', at: 'Steps (totem) > Now > One (note)' }));
+    const base = /Its base is ([0-9a-f.]+)/.exec(read)[1];
+    const id = /id="(bx-[0-9a-f]{10})" name="One"/.exec(read)[1];
+    assert.match(read, /<Replace canvas="Plan" id="bx-[0-9a-f]{10}" base="/);
+    assert.doesNotMatch(read, /name="Two"/, 'just the one box');
+    const sent = await m.tool('notex_write', { script: `<Replace canvas="Plan" id="${id}" base="${base}"><Note name="One">- [x] first</Note></Replace>`, as: 'claude-test' });
+    assert.ok(!sent.isError, text(sent));
+    assert.match(text(await m.tool('notex_read', { canvas: 'Plan', id })), /- \[x\] first/);
+    const stale = await m.tool('notex_write', { script: `<Replace canvas="Plan" id="${id}" base="${base}"><Note name="One">- [ ] first</Note></Replace>`, as: 'claude-test' });
+    assert.match(text(stale), /changed since you read it/);
+  } finally { m.close(); }
+});
+

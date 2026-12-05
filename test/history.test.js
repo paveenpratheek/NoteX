@@ -176,3 +176,37 @@ test('the routes: Keep history only for an agent canvas, the commits, and the sc
   assert.equal(view.history.on, true);
   assert.equal(view.history.latest.length, 1);
 });
+
+test('a <Replace> read at an older commit is kept as a branch from that commit, merged into main, its name gone (t-1054ebb165)', async (t) => {
+  const { writer, agent, history, at, write, on, data } = setup(t);
+  at('2026-11-08T12:01:00.000Z');
+  await write('Plan', '<Area name="Build"><Note name="Box 1">- [ ] one</Note><Note name="Box 2">- [ ] two</Note></Area>');
+  on();
+  const dir = history.dir('Board');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+  const kept = fs.readFileSync(path.join(data, 'agent-canvases', 'Board', JSON.parse(fs.readFileSync(path.join(data, 'agent-canvases', 'Board', 'layout.json'), 'utf8')).totems[0].file), 'utf8');
+  const [one, two] = [...kept.matchAll(/<Note id="(bx-[0-9a-f]{10})"/g)].map((m) => m[1]);
+  // Both read now; B writes first, so A's read is one commit behind.
+  at('2026-11-08T12:02:00.000Z');
+  const a = agent.section('Board', { id: one });
+  const b = agent.section('Board', { id: two });
+  assert.match(a.base, /^[0-9a-f]{12}\.[0-9a-f]{12}$/);
+  const readAt = a.base.split('.')[1];
+  assert.equal((await writer.submit({ script: `<Replace canvas="Board" id="${two}" base="${b.base}"><Note name="Box 2">- [x] two</Note></Replace>`, owner: 'agent-b' })).status, 'written');
+  at('2026-11-08T12:03:00.000Z');
+  assert.equal((await writer.submit({ script: `<Replace canvas="Board" id="${one}" base="${a.base}"><Note name="Box 1">- [x] one</Note></Replace>`, owner: 'agent-a' })).status, 'written');
+  // The last commit merges a branch made at the commit A read.
+  const parents = git('rev-list', '--parents', '-n', '1', 'HEAD').split(' ');
+  assert.equal(parents.length, 3, 'a merge: main and the branch');
+  assert.ok(git('rev-parse', `${parents[2]}^`).startsWith(readAt), 'the branch starts at the commit read');
+  assert.match(git('show', '-s', '--format=%B', parents[2]), /agent-a edited Plan > bx-/);
+  assert.match(git('show', `${parents[2]}:${JSON.parse(git('show', 'HEAD:totems.json'))[0].file}`), /- \[x\] one[\s\S]*- \[ \] two/, 'the branch holds A\'s edit on the scripts as A read them');
+  const head = git('show', `HEAD:${JSON.parse(git('show', 'HEAD:totems.json'))[0].file}`);
+  assert.match(head, /- \[x\] one[\s\S]*- \[x\] two/, 'main holds both edits');
+  assert.equal(git('branch', '--list', 'notex/*'), '', 'the branch name is gone');
+  // The history lists the main line only.
+  const log = history.log('Board');
+  assert.deepEqual(log.slice(0, 2).map((c) => c.who), ['agent-a', 'agent-b']);
+  assert.ok(!log.some((c) => /edited Plan/.test(c.who)));
+});
+

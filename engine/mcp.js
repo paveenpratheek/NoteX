@@ -54,6 +54,8 @@ const TOOLS = [
         at: { type: 'string', description: 'Only this place: its address, e.g. "Reading plan (totem) > Collect". Leave out for the whole canvas.' },
         // An earlier version, from the canvas's history (t-a26cad59c8).
         when: { type: 'string', description: 'On a canvas whose history is kept: read its totem scripts as they stood at this time (ISO, e.g. 2026-11-18T11:54:38Z, or a commit time notex_history gives). With at, only that totem. Leave out for the canvas now.' },
+        // One box of an agent canvas, to send back with <Replace> (t-d6b70db1e8).
+        id: { type: 'string', description: 'On an agent canvas: one box by its id="bx-...", given exactly as its totem\'s script holds it, with the base <Replace> needs. An at below the totem, such as "Plan (totem) > Build > Box 1", does the same.' },
       },
       required: ['canvas'],
     },
@@ -173,7 +175,7 @@ async function call(name, a = {}) {
     if (name === 'notex_read') {
       const canvas = String(a.canvas || '').trim();
       if (!canvas) return fail('Give the canvas name.');
-      const qs = [a.at ? `at=${encodeURIComponent(String(a.at))}` : null, a.when ? `when=${encodeURIComponent(String(a.when))}` : null].filter(Boolean);
+      const qs = [a.at ? `at=${encodeURIComponent(String(a.at))}` : null, a.when ? `when=${encodeURIComponent(String(a.when))}` : null, a.id ? `id=${encodeURIComponent(String(a.id))}` : null].filter(Boolean);
       const r = await request('GET', `/api/fabrics/${encodeURIComponent(canvas)}/script${qs.length ? `?${qs.join('&')}` : ''}`);
       if (a.when) {
         const how = r.commit ? `\nAn earlier version, from ${canvas}'s history (commit ${r.commit.slice(0, 7)}). To bring it back, send the totem's script with notex_write; it becomes a new write.` : '';
